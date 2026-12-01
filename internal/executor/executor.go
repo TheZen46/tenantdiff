@@ -125,36 +125,15 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 		}
 	}
 
-	verifyPaths := collectVerifyPaths(opts.Config, inferredVerify)
-	threshold := opts.BreakerThreshold
-	if threshold <= 0 {
-		threshold = defaultBreakerThreshold
+	maxPerTemplate := 1
+	if opts.Profile == "nightly-deep" {
+		maxPerTemplate = 3
 	}
-	breaker := auth.NewCircuitBreaker(threshold, func(vCtx context.Context, actorID string) error {
-		vp := verifyPaths[actorID]
-		if vp == "" {
-			return nil
-		}
-		vpPath, vpQuery := vp, ""
-		if qIdx := strings.IndexByte(vp, '?'); qIdx >= 0 {
-			vpPath, vpQuery = vp[:qIdx], vp[qIdx+1:]
-		}
-		snap := executeProbe(vCtx, client, opts.Config, creds[actorID], actorID, opts.BaseURLOverride, align.ProbeVector{
-			Method:      http.MethodGet,
-			EscapedPath: vpPath,
-			RawQuery:    vpQuery,
-		})
-		if snap.TransportError != "" || snap.StatusCode < 200 || snap.StatusCode > 299 ||
-			oracle.IsLoginRedirect(snap.StatusCode, snap.Location) || oracle.IsHTMLLoginWall(snap.ContentType, snap.RawBody) {
-			return &auth.AuthError{Code: auth.ErrCodeAuthBroken, Actor: actorID, Message: "verify_url failed mid-run"}
-		}
-		return nil
-	})
-
 	aligned := align.Align(opts.TraceA, opts.TraceB, align.Options{
-		Config:      opts.Config,
-		SourceActor: sourceActor,
-		ProbeActors: opts.ProbeActors,
+		Config:         opts.Config,
+		SourceActor:    sourceActor,
+		ProbeActors:    opts.ProbeActors,
+		MaxPerTemplate: maxPerTemplate,
 	})
 
 	traceBVals := make(map[string]struct{})
@@ -179,6 +158,36 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 		}
 		runnableIdx = append(runnableIdx, i)
 	}
+
+	verifyPaths := collectVerifyPaths(opts.Config, inferredVerify)
+	threshold := opts.BreakerThreshold
+	if threshold <= 0 {
+		planned := len(runnableIdx)
+		if planned < 1 {
+			planned = 1
+		}
+		threshold = min(defaultBreakerThreshold, planned)
+	}
+	breaker := auth.NewCircuitBreaker(threshold, func(vCtx context.Context, actorID string) error {
+		vp := verifyPaths[actorID]
+		if vp == "" {
+			return nil
+		}
+		vpPath, vpQuery := vp, ""
+		if qIdx := strings.IndexByte(vp, '?'); qIdx >= 0 {
+			vpPath, vpQuery = vp[:qIdx], vp[qIdx+1:]
+		}
+		snap := executeProbe(vCtx, client, opts.Config, creds[actorID], actorID, opts.BaseURLOverride, align.ProbeVector{
+			Method:      http.MethodGet,
+			EscapedPath: vpPath,
+			RawQuery:    vpQuery,
+		})
+		if snap.TransportError != "" || snap.StatusCode < 200 || snap.StatusCode > 299 ||
+			oracle.IsLoginRedirect(snap.StatusCode, snap.Location) || oracle.IsHTMLLoginWall(snap.ContentType, snap.RawBody) {
+			return &auth.AuthError{Code: auth.ErrCodeAuthBroken, Actor: actorID, Message: "verify_url failed mid-run"}
+		}
+		return nil
+	})
 
 	workers := opts.Workers
 	if workers <= 0 {

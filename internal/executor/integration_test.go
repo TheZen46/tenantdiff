@@ -685,3 +685,53 @@ canaries:
 		t.Fatalf("expected BASELINED exit 0, got %+v", second)
 	}
 }
+
+func TestScenario12_SmallAPICircuitBreakerAutoThreshold(t *testing.T) {
+	var bSessionExpired atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/me" {
+			if r.Header.Get("Authorization") == "Bearer secret-token-b" && bSessionExpired.Load() {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			handlePreflightMe(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") == "Bearer secret-token-a" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":1,"secret":"canary-small-api"}`)
+			return
+		}
+		// Simulate session B dying right after preflight across a 2-route API.
+		bSessionExpired.Store(true)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	cfg := makeExecConfig(t, srv.URL, `
+canaries:
+  tenant_a: ["canary-small-api"]
+`)
+	res := Run(context.Background(), Options{
+		Config:      cfg,
+		Credentials: staticCreds(),
+		Workers:     1,
+		TraceA: []trace.Record{
+			makeExecRecord(t, "tenant_a", "/api/alpha/1", `{"id":1,"secret":"canary-small-api"}`, 1),
+			makeExecRecord(t, "tenant_a", "/api/beta/2", `{"id":2,"secret":"canary-small-api"}`, 2),
+		},
+	})
+	if res.ExitCode != 2 {
+		t.Fatalf("expected exit 2 AUTH_BROKEN on 2-route API with default threshold, got %+v", res)
+	}
+	foundAuthBroken := false
+	for _, ie := range res.IntegrityErrors {
+		if ie.Code == auth.ErrCodeAuthBroken {
+			foundAuthBroken = true
+			break
+		}
+	}
+	if !foundAuthBroken {
+		t.Fatalf("expected AUTH_BROKEN in IntegrityErrors, got %+v", res.IntegrityErrors)
+	}
+}
