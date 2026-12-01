@@ -1,0 +1,54 @@
+# Antigravity & AI Agent temporary / local state
+.antigravity/
+.agent/
+.agents/
+.gemini/
+.claude/
+.cursor/
+.windsurf/
+.codex/
+*.plan.md
+AGENTS.local.md
+
+# IDE & OS temporary files (Windows/macOS/Linux)
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Go build, test, and local toolchain artifacts
+/tenantdiff
+/tenantdiff.exe
+bin/
+dist/
+/tools/
+/go/
+go*.zip
+go*.tar.gz
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.*
+coverage.txt
+coverage.html
+*.tmp
+*.bak
+
+# Runtime secrets, traces, and reports (never commit!)
+.env
+.env.*
+*.env
+trace*.jsonl
+*.trace.jsonl
+*.har
+*.sarif
+*.local.yaml
+*.local.yml
+third_party_licenses/
