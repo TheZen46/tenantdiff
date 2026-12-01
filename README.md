@@ -1,0 +1,193 @@
+# tenantdiff
+
+`tenantdiff` is a single-binary, stateless Go CLI for CI/CD that deterministically detects multi-tenant API authorization isolation regressions (**BOLA/IDOR**, partial field leakage, unauthenticated access, **BFLA**, and opt-in `PUT`/`PATCH`/`DELETE` write BOLA) against live HTTP JSON APIs.
+
+---
+
+## Positioning: What It Solves and When Not to Use It
+
+### What `tenantdiff` solves
+- **Authorization coverage drift in CI:** automatically replays functional API traces recorded from your existing integration/E2E suite across peer tenants, lower-privileged roles, and unauthenticated requests.
+- **Partial field leakage & silent regressions:** detects responses that return `200 OK` while leaking another tenant's records, nested fields, or metadata (`TD001`–`TD003`), or fail to enforce ownership on paired writes/deletes (`TD004`).
+- **Deterministic verdicts without opaque heuristics:** uses explicit canaries (`C1`), Twin-Trace cross-tenant exclusivity (`C2`), declared admin routes (`C3`), and causal read-back (`C4` opt-in), with a 100% closed coverage balance.
+
+### When NOT to use `tenantdiff`
+- **Not a replacement for unit/policy tests** on authorization middleware or RBAC rules.
+- **Not a replacement for database-level tenant isolation** (Row-Level Security, tenant-scoped SQL/ORM filters).
+- **Not a general-purpose DAST/fuzzer** and **not** a GraphQL, gRPC, WebSocket, or HTML-form CSRF scanner in `v0.1` (`application/json` / `*+json` HTTP/1.1 REST APIs only).
+- **Requires a live ephemeral target and real credentials:** `tenantdiff` replays HTTP requests directly; transactional per-test rollbacks (`BEGIN ... ROLLBACK`) or mocked auth bypasses break replay.
+
+---
+
+## Quickstart (< 5 Minutes)
+
+### 1. Build (or download a release archive)
+
+Requires Go `1.27+` (or grab a static binary from Releases):
+
+```bash
+CGO_ENABLED=0 go build -o tenantdiff ./cmd/tenantdiff
+```
+
+### 2. Write a minimal `tenantdiff.yaml` (< 40 lines)
+
+```yaml
+schema_version: 1
+target:
+  base_url: "http://127.0.0.1:8080"
+actors:
+  tenant_a:
+    tenant: "acme"
+    role: "admin"
+    verify_url: "/api/me"
+    auth:
+      env:
+        Authorization:
+          var: "TENANT_A_TOKEN"
+          prefix: "Bearer "
+  tenant_b:
+    tenant: "globex"
+    role: "member"
+    verify_url: "/api/me"
+    auth:
+      env:
+        Authorization:
+          var: "TENANT_B_TOKEN"
+          prefix: "Bearer "
+canaries:
+  tenant_a:
+    - name: acme_secret_note
+      value: "canary-acme-9911"
+policy:
+  baseline: "tenantdiff.baseline.json"
+  max_inconclusive_ratio: 0.20
+```
+
+### 3. Record functional traffic (`tenantdiff record`)
+
+Start the passive localhost HTTP/1.1 proxy in front of your running app and run your existing E2E tests through `127.0.0.1:8081` (secret headers are stripped in RAM before writing disk lines with `0600` permissions):
+
+```bash
+# Terminal 1: record Tenant A traffic (and repeat for trace_b.jsonl as Tenant B)
+tenantdiff record \
+  --upstream http://127.0.0.1:8080 \
+  --listen 127.0.0.1:8081 \
+  --out trace_a.jsonl \
+  --actor tenant_a
+```
+
+### 4. Run the differential check (`tenantdiff check`)
+
+```bash
+export TENANT_A_TOKEN="eyJ..."
+export TENANT_B_TOKEN="eyJ..."
+
+# Read-only PR gate (terminal + optional SARIF 2.1.0 output)
+tenantdiff check \
+  --config tenantdiff.yaml \
+  --trace-a trace_a.jsonl \
+  --trace-b trace_b.jsonl \
+  --profile pr-gate \
+  --format terminal
+
+# SARIF 2.1.0 for GitHub Code Scanning
+tenantdiff check \
+  --config tenantdiff.yaml \
+  --trace-a trace_a.jsonl \
+  --trace-b trace_b.jsonl \
+  --format sarif \
+  --out tenantdiff.sarif
+```
+
+---
+
+## `trace.jsonl` v1.0 Contract & In-Process Preconditions
+
+`trace.jsonl` is UTF-8 NDJSON (`schema_v: 1`, max `600 KiB` per line, max `256 KiB` per body). You can emit it via `tenantdiff record` or directly from *in-process* tests (`httptest`, `TestClient`, `supertest`, `MockMvc`).
+
+Minimal example (4 exchanges):
+
+```json
+{"actor":"tenant_a","method":"GET","url":"/api/invoices/101","status":200,"res_body":{"id":101,"note":"canary-acme-9911"},"route_hint":"/api/invoices/{id}","test_name":"TestGetInvoice","schema_v":1}
+{"actor":"tenant_a","method":"PATCH","url":"/api/invoices/101","status":200,"req_body":{"note":"updated"},"res_body":{"id":101,"note":"updated"},"route_hint":"/api/invoices/{id}","schema_v":1}
+{"actor":"tenant_b","method":"GET","url":"/api/invoices/202","status":200,"res_body":{"id":202,"note":"globex-note"},"route_hint":"/api/invoices/{id}","schema_v":1}
+{"actor":"tenant_b","method":"PATCH","url":"/api/invoices/202","status":200,"req_body":{"note":"globex-upd"},"res_body":{"id":202,"note":"globex-upd"},"route_hint":"/api/invoices/{id}","schema_v":1}
+```
+
+### 4 Non-Negotiable Preconditions for *In-Process* Emitters
+
+1. **Committed persistent database:** no per-test `BEGIN ... ROLLBACK` wrappers and no ephemeral SQLite `:memory:` DB; seeded fixtures must remain live throughout `tenantdiff check`.
+2. **Live HTTP listener at replay:** `target.base_url` must serve HTTP requests during the full execution of `tenantdiff check`.
+3. **Genuine HTTP credentials:** no test-only auth bypass (`force_authenticate` / `dependency_overrides`); probes execute real authentication and authorization paths.
+4. **Real AuthZ path & atomic trace writes:** write one trace file per parallel worker and concatenate without broken lines, never logging `Authorization`, `Cookie`, API keys, or query credentials.
+
+---
+
+## Exit Codes, Statuses, and Coverage Balance
+
+Exit code precedence is strictly deterministic: **`exit 1 > exit 2 > exit 0`**.
+
+| Exit Code | Meaning | Blocking Trigger |
+| :---: | :--- | :--- |
+| **`0`** | Pass | `CONFIRMED == 0`, zero integrity errors, `CanaryAudit` passed, `unverified_ratio <= 0.20`, `Evaluated > 0`. |
+| **`1`** | Vulnerability Found | `CONFIRMED >= 1` (`TD001`–`TD004`), wins even if the run is `degraded: true`. |
+| **`2`** | Integrity / Config / Auth Error | Schema invalid, `SECRET_IN_TRACE`, `AUTH_RESOLVE_FAILED`, `PREFLIGHT_FAILED`, `AUTH_BROKEN`, `CANARY_AUDIT_FAILED`, `INSUFFICIENT_ORACLE_INPUT`, `--allow-mutations` safety guard failure, `Evaluated == 0`, or `unverified_ratio > max_inconclusive_ratio`. |
+
+### Closed 100% Coverage Equation
+
+```text
+TotalUniqueRoutes = Evaluated + Inconclusive + SkippedBudget + SkippedUnpaired + SkippedPolicy
+Evaluated         = Pass + Confirmed + Suspected + Baselined
+unverified_ratio  = (Inconclusive + SkippedBudget) / (Evaluated + Inconclusive + SkippedBudget)
+```
+
+| Status | Rule / Meaning | In `unverified_ratio`? |
+| :--- | :--- | :--- |
+| **`CONFIRMED`** | Deterministic proof: `C1_CANARY` (declared canary hit), `C2_TWIN_EXCLUSIVE` (Twin-Trace exclusive non-prose transfer), `C3_ADMIN_ONLY` (declared `admin_only` BFLA), or `C4_CAUSAL_WRITE` (verified read-back state change with `--allow-mutations`). Rules: `TD001` `BOLA_READ` (CWE-639), `TD002` `BOLA_PARTIAL_LEAK` (CWE-200), `TD003` `BOLA_UNAUTH` (CWE-862), `TD004` `BFLA_ACTION` (CWE-863). | Denominator (`Evaluated`) |
+| **`SUSPECTED`** | Non-confirmed overlap (e.g., `C2` high-entropy prose downgraded, `lane3-no-canary`, weak overlap, or `total_count` metadata leak). Non-blocking warning (`warning` in SARIF). | Denominator (`Evaluated`) |
+| **`PASS`** | Live owner `2xx`, explicit `401`/`403`/`404`/`410`, redirect/HTML auth wall, soft error, `own-resource-collision`, or mutation silent-ignore / verified `R_B` control probe deny. | Denominator (`Evaluated`) |
+| **`BASELINED`** | Matches an exact field-sensitive `tdv1:` entry in `tenantdiff.baseline.json`. | Denominator (`Evaluated`) |
+| **`INCONCLUSIVE`** | `P_A1` dead/empty, timeout/`429`/`5xx`, `A1 != A2` full volatility, `AUTH_BROKEN`, or `R_B` Self-Mutation Control Probe failure (`403`/`419`/`400`/`422`). | **Numerator + Denominator** |
+| **`SKIPPED_BUDGET`** | Budget timer (`--budget`, default `90s` `pr-gate` / `900s` `nightly-deep`) expired before probing. | **Numerator + Denominator** |
+| **`SKIPPED_UNPAIRED`** | Mutations disabled in read-only mode, `POST`, `202 Accepted` async, missing paired `GET` (or failed anti-filter-API query check), or `UNVERIFIABLE_MUTATION` (masked/write-only fields). | Excluded |
+| **`SKIPPED_POLICY`** | Declared `policy.shared_endpoints`, static/auth noise, truncated payload `> 256 KiB`, or non-JSON content. | Excluded |
+
+---
+
+## Security, Privacy, and CI Guarantees
+
+- **Zero secrets in outputs:** static `auth.env` headers and one-shot shell-free `auth.acquire` credentials stay strictly in RAM (`http.Client.Jar = nil`, redirects disabled). Terminal, JSON (`--format json`), SARIF (`--format sarif`), and `curl` PoCs use symbolic env placeholders (`$VAR` / `$TENANTDIFF_PROBE_AUTH`) and never print raw tokens, cookies, or literal canary values.
+- **Secret-Tripwire:** traces containing bearer/API-key/cookie headers, credential query parameters, JWTs, PEM blocks, or provider prefixes fail fast with `exit 2` (`SECRET_IN_TRACE`) under `--strict` or CI environments (`CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `BUILDKITE`, `TF_BUILD`).
+- **Mutation safety guardrails (`--allow-mutations`, `experimental`):** read-only is always default. Enabling `--allow-mutations` requires `--trace-b` **and** either a loopback target (`localhost`/`127.0.0.1`/`::1`) or explicit `target.ephemeral: true`; otherwise `exit 2`. Read-only `GET` probes always run first, followed by serial `PUT`/`PATCH` (with `ETag`/`If-Match` and `R_B` control probe on `403`/`419`/`400`/`422`), then leaf-to-root `DELETE`.
+- **SARIF `partialFingerprints`:** SARIF results anchor cleanly to `tenantdiff.yaml:1` (or `--config` path) while computing `partialFingerprints["tenantdiff/v1"]` strictly from `(method, route_template, rule_id:context_mode, source_actor->probe_actor)` so GitHub Code Scanning tracks distinct endpoints independently without collapsing alerts.
+
+---
+
+## Scope: `v0.1` vs `v0.2+`
+
+| Capability | `v0.1` (`v0.1.0-rc.1`) | Deferred to `v0.2+` |
+| :--- | :--- | :--- |
+| **Trace Ingestion** | Passive localhost HTTP/1.1 proxy (`record`) + public `trace.jsonl` v1.0 schema | HAR `1.2` converter, OpenAPI spec ingestion |
+| **Authentication** | Static env headers + 1-shot pre-run `acquire` + mid-run Auth Circuit Breaker | Mid-flight `refresh`/`sign`, per-request CSRF/HMAC hooks, stateful cookie jar |
+| **Mutations** | `PUT`/`PATCH`/`DELETE` exact-URL `GET`-paired (`--allow-mutations`, no `R_A` restore) | `POST` writes, owner-reassignment body injection, best-effort restore |
+| **Outputs & Baseline** | Terminal, JSON `1.0`, SARIF `2.1.0`, exact field-sensitive `tdv1:` baseline lookup | `baseline prune` / `expires_at` / stale baseline expiry |
+| **Protocols** | HTTP/1.1 `application/json` & `*+json` | GraphQL, gRPC, WebSockets, SSE |
+
+---
+
+## Benchmarks (Tier-1 Real-App Corpus)
+
+External reproducible harnesses live in the separate `tenantdiff-benchmarks` repository (`ADR-005`) so AGPL/BSL containers remain cleanly isolated.
+
+| Target | Class / Scenario | Status | FPR (`CONFIRMED`) | `unverified_ratio` | CLI Check Latency |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Grafana OSS** (`8.3.4` vs `8.3.5`) | `CVE-2022-21713` (Teams Read IDOR & Partial Metadata Leak) + Clean Negative | `PENDING REAL-APP RUN` | `PENDING REAL-APP RUN` | `PENDING REAL-APP RUN` | `PENDING REAL-APP RUN` |
+| **Directus** (`10.13.x`, `sqlite3`) | Node.js Real-App FPR + Controlled `?fields=*` & `PATCH` GET-Paired | `PENDING REAL-APP RUN` | `PENDING REAL-APP RUN` | `PENDING REAL-APP RUN` | `PENDING REAL-APP RUN` |
+| **Gitea** (`1.25.4+`, Holdout Blind) | Holdout Blind Clean Negative + P1/P2/P3 REST JSON Controlled Patches | `PENDING REAL-APP RUN` | `PENDING REAL-APP RUN` | `PENDING REAL-APP RUN` | `PENDING REAL-APP RUN` |
+
+---
+
+## Contributing & Licensing
+
+- Licensed under **Apache-2.0** (see [`LICENSE`](LICENSE), [`NOTICE`](NOTICE), and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)).
+- All commits require a **DCO 1.1** sign-off (`git commit -s`, enforced by CI on PRs). See [`CONTRIBUTING.md`](CONTRIBUTING.md).

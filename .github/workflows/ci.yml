@@ -9,16 +9,21 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   verify:
     name: Build, Vet, Race Tests, Licenses, Vulncheck
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: true
@@ -38,30 +43,38 @@ jobs:
           CGO_ENABLED: "1"
         run: go test -count=1 -race ./...
 
-      - name: Check dependency licenses
+      - name: Check and bundle dependency licenses
         run: |
+          set -euo pipefail
           go install github.com/google/go-licenses/v2@v2.0.1
           "$(go env GOPATH)/bin/go-licenses" check ./... --allowed_licenses=Apache-2.0,MIT,BSD-2-Clause,BSD-3-Clause,ISC
+          rm -rf /tmp/tenantdiff-third-party-licenses
+          "$(go env GOPATH)/bin/go-licenses" save ./cmd/tenantdiff --save_path=/tmp/tenantdiff-third-party-licenses
 
       - name: Run govulncheck
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          set -euo pipefail
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           "$(go env GOPATH)/bin/govulncheck" ./...
 
   dco:
     name: DCO Signed-off-by Check
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Checkout repository with full PR history
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           fetch-depth: 0
 
       - name: Verify DCO 1.1 Signed-off-by on PR commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          commits=$(git rev-list --no-merges "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}")
+          commits=$(git rev-list --no-merges "${BASE_SHA}..${HEAD_SHA}")
           if [ -z "$commits" ]; then
             echo "No non-merge commits to check."
             exit 0

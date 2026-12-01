@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to `tenantdiff` are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0-rc.1] - 2026-12-01
+
+**Status:** Feature-frozen `v0.1` release candidate. Real-app Tier-1 benchmark metrics are `PENDING REAL-APP RUN` (external `tenantdiff-benchmarks` GitHub Actions harness prepared; execution pending).
+
+### Added
+- **`internal/config`:** Strict `tenantdiff.yaml` (`schema_version: 1`) loader with unknown-field checks, v0.2 field rejections, named `tenant_context` slots, Secret-Tripwire on actor context headers, `tdv1:` field-sensitive baseline (`tenantdiff.baseline.json`), and runtime fail-fast guards.
+- **`internal/trace`:** Bounded NDJSON `trace.jsonl` (`schema_v: 1`) parser preserving raw `EscapedPath` and query parameter order, `UseNumber()` 64-bit JSON flattening, and strict CI Secret-Tripwire.
+- **`internal/recorder`:** Passive localhost HTTP/1.1 reverse proxy (`tenantdiff record`) with RAM-only auth/cookie/secret-key stripping, `br`/`zstd` encoding stripping, static/auth noise filtering, and `0600` atomic writes.
+- **`internal/align`:** Deterministic 4-stage route canonicalization (`exact_literal` -> `route_hint` -> `tenant_context` slots -> regex ID), `O(1)`/`O(L)` Hybrid-Swap vector generation, and anti-filter-API `GET`-to-mutation pairing.
+- **`internal/auth`:** RAM-only static `auth.env` and shell-free one-shot `auth.acquire` execution, pre-flight identity/liveness checks, `http.Client.Jar = nil`, and mid-run Auth Circuit Breaker (`AUTH_BROKEN`, `exit 2`).
+- **`internal/oracle`:** Deterministic Stage 0/1/2 Read-Only oracle (`C1_CANARY`, `C2_TWIN_EXCLUSIVE` with anti-prose guard, `C3_ADMIN_ONLY`), 3-branch Canary Audit, `1 > 2 > 0` exit precedence, closed 100% `CoverageBalance`, and experimental causal write/delete evaluation (`C4_CAUSAL_WRITE`, `BuildMutationPayload`, `DetectSoftDeleteTransition`).
+- **`internal/executor`:** Concurrent Read-Only worker pool, lazy escalation (`A2`, `B_own`, `P_Neg`), automatic small-API circuit breaker threshold, and `--allow-mutations` (`experimental`) serial `PUT`/`PATCH`, Self-Mutation Control Probe on `R_B`, `ETag`/`If-Match`, and leaf-to-root `DELETE` phases.
+- **`internal/report`:** `<10s` executive Terminal renderer, deterministic JSON `1.0` renderer, secret-free sanitized `curl` PoC builder, and SARIF `2.1.0` renderer (`TD001`–`TD004`, independent `partialFingerprints["tenantdiff/v1"]`, zero raw secrets/canaries).
+- **`cmd/tenantdiff`:** Single-binary stdlib CLI exposing `record`, `check` (`--profile`, `--format terminal|json|sarif`, `--allow-mutations`, `--strict`, `--out`, `--max-inconclusive`), and `version`.
+- **CI, Release & Governance:** Hardened `.github/workflows/ci.yml` (pinned Action SHAs, `go build`, `go vet`, `-race`, `go-licenses`, `govulncheck`, DCO PR gate), `.github/workflows/release.yml` (static 6-target cross-builds + SHA-256 `checksums.txt`), `README.md`, and `THIRD_PARTY_NOTICES.md`.
+
+### Security
+- Zero raw credentials, cookies, response bodies, or literal canary strings are emitted in terminal, JSON, SARIF, or PoC outputs.
+- `--allow-mutations` refuses execution (`exit 2`) if `Trace_B` is absent or if the target is non-loopback without `target.ephemeral: true`.
