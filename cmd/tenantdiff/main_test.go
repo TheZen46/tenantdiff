@@ -362,3 +362,139 @@ actors:
 		t.Fatalf("expected exit 2 SECRET_IN_TRACE, got code=%d stderr=%q", code, stderr)
 	}
 }
+
+func TestCLI_SARIFAndAllowMutationsBinary(t *testing.T) {
+	bin := buildTestBinary(t)
+	dir := t.TempDir()
+
+	docTitle := "acme-original"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHdr := r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/me":
+			switch authHdr {
+			case "Bearer tok-a-mut":
+				_, _ = io.WriteString(w, `{"actor":"tenant_a"}`)
+			case "Bearer tok-b-mut":
+				_, _ = io.WriteString(w, `{"actor":"tenant_b"}`)
+			default:
+				w.WriteHeader(http.StatusUnauthorized)
+			}
+		case "/api/docs/10":
+			if r.Method == http.MethodGet {
+				if authHdr != "Bearer tok-a-mut" {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				_, _ = io.WriteString(w, fmt.Sprintf(`{"id":10,"title":%q}`, docTitle))
+				return
+			}
+			if r.Method == http.MethodPatch {
+				var body map[string]string
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				docTitle = body["title"]
+				_, _ = io.WriteString(w, fmt.Sprintf(`{"id":10,"title":%q}`, docTitle))
+				return
+			}
+		case "/api/docs/20":
+			_, _ = io.WriteString(w, `{"id":20,"title":"globex-doc"}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cfgPath := filepath.Join(dir, "tenantdiff.yaml")
+	if err := os.WriteFile(cfgPath, []byte(fmt.Sprintf(`
+schema_version: 1
+target:
+  base_url: %q
+  write_canary: "td-cli-mut-canary"
+actors:
+  tenant_a:
+    tenant: "acme"
+    verify_url: "/api/me"
+    auth:
+      env:
+        Authorization:
+          var: "TD_MUT_A"
+          prefix: "Bearer "
+  tenant_b:
+    tenant: "globex"
+    verify_url: "/api/me"
+    auth:
+      env:
+        Authorization:
+          var: "TD_MUT_B"
+          prefix: "Bearer "
+canaries:
+  tenant_a: ["acme-original"]
+policy:
+  baseline: %q
+`, srv.URL, filepath.Join(dir, "none.baseline.json"))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	traceA := filepath.Join(dir, "trace_a.jsonl")
+	if err := os.WriteFile(traceA, []byte(strings.Join([]string{
+		`{"actor":"tenant_a","method":"GET","url":"` + srv.URL + `/api/docs/10","status":200,"res_body":{"id":10,"title":"acme-original"},"schema_v":1}`,
+		`{"actor":"tenant_a","method":"PATCH","url":"` + srv.URL + `/api/docs/10","status":200,"req_body":{"title":"changed"},"res_body":{"id":10,"title":"changed"},"schema_v":1}`,
+	}, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	traceB := filepath.Join(dir, "trace_b.jsonl")
+	if err := os.WriteFile(traceB, []byte(
+		`{"actor":"tenant_b","method":"GET","url":"`+srv.URL+`/api/docs/20","status":200,"res_body":{"id":20,"title":"globex-doc"},"schema_v":1}`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env := []string{"TD_MUT_A=tok-a-mut", "TD_MUT_B=tok-b-mut"}
+
+	// 1. Guard: --allow-mutations without --trace-b -> exit 2.
+	code, _, stderr := runBinary(t, bin, env, "check", "--allow-mutations", "--config", cfgPath, "--trace-a", traceA)
+	if code != 2 || !strings.Contains(stderr, "MUTATIONS_REQUIRE_TRACE_B") {
+		t.Fatalf("expected exit 2 MUTATIONS_REQUIRE_TRACE_B, got code=%d stderr=%q", code, stderr)
+	}
+
+	// 2. Live --allow-mutations + --format sarif --out -> exit 1 + valid SARIF 2.1.0 with TD004.
+	sarifPath := filepath.Join(dir, "tenantdiff.sarif")
+	code, _, stderr = runBinary(t, bin, env,
+		"check", "--allow-mutations", "--config", cfgPath, "--trace-a", traceA, "--trace-b", traceB, "--format", "sarif", "--out", sarifPath)
+	if code != 1 {
+		t.Fatalf("expected exit 1 on vulnerable PATCH + SARIF, got code=%d stderr=%q", code, stderr)
+	}
+	rawSARIF, err := os.ReadFile(sarifPath)
+	if err != nil {
+		t.Fatalf("read sarif output: %v", err)
+	}
+	var parsed struct {
+		Version string `json:"version"`
+		Runs    []struct {
+			Results []struct {
+				RuleID              string            `json:"ruleId"`
+				Level               string            `json:"level"`
+				PartialFingerprints map[string]string `json:"partialFingerprints"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(rawSARIF, &parsed); err != nil {
+		t.Fatalf("invalid SARIF JSON: %v\n%s", err, string(rawSARIF))
+	}
+	if parsed.Version != report.SARIFVersion || len(parsed.Runs) != 1 || len(parsed.Runs[0].Results) != 1 {
+		t.Fatalf("unexpected SARIF structure: %+v", parsed)
+	}
+	res0 := parsed.Runs[0].Results[0]
+	if res0.RuleID != "TD004" || res0.Level != "error" || res0.PartialFingerprints["tenantdiff/v1"] == "" {
+		t.Fatalf("unexpected SARIF finding: %+v", res0)
+	}
+	for _, secret := range []string{"tok-a-mut", "tok-b-mut", "acme-original"} {
+		if strings.Contains(string(rawSARIF), secret) {
+			t.Fatalf("SARIF leaked raw secret/canary %q:\n%s", secret, string(rawSARIF))
+		}
+	}
+}

@@ -156,7 +156,7 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	fs.SetOutput(stderr)
 	var cfgPath, traceAPath, traceBPath, profile, baselinePath, format, outPath, baseURL string
 	var maxInconclusive float64
-	var allowUnverifiedAuth, strictSecretsFlag, insecureTLS bool
+	var allowUnverifiedAuth, allowMutations, strictSecretsFlag, insecureTLS bool
 	var workers int
 	var budget time.Duration
 
@@ -165,10 +165,11 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	fs.StringVar(&traceBPath, "trace-b", "", "Optional path to peer actor trace.jsonl")
 	fs.StringVar(&profile, "profile", "pr-gate", "Execution profile: pr-gate or nightly-deep")
 	fs.StringVar(&baselinePath, "baseline", "", "Optional baseline JSON path (defaults to policy.baseline)")
-	fs.StringVar(&format, "format", "terminal", "Output format: terminal or json")
+	fs.StringVar(&format, "format", "terminal", "Output format: terminal, json, or sarif")
 	fs.StringVar(&outPath, "out", "", "Optional file path for rendered report")
 	fs.Float64Var(&maxInconclusive, "max-inconclusive", -1, "Override policy.max_inconclusive_ratio [0.0..1.0]")
 	fs.BoolVar(&allowUnverifiedAuth, "allow-unverified-auth", false, "Allow missing verify_url when Trace_B is absent")
+	fs.BoolVar(&allowMutations, "allow-mutations", false, "Enable experimental GET-paired PUT/PATCH/DELETE mutation probes")
 	fs.StringVar(&baseURL, "base-url", "", "Override target.base_url at runtime")
 	fs.IntVar(&workers, "workers", 0, "Override concurrent worker count (0 uses profile default)")
 	fs.DurationVar(&budget, "budget", 0, "Override run timeout budget (0 uses profile default)")
@@ -193,8 +194,8 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		fmt.Fprintf(stderr, "error: invalid --profile %q (must be pr-gate or nightly-deep)\n", profile)
 		return 2
 	}
-	if format != "terminal" && format != "json" {
-		fmt.Fprintf(stderr, "error: invalid --format %q (must be terminal or json)\n", format)
+	if format != "terminal" && format != "json" && format != "sarif" {
+		fmt.Fprintf(stderr, "error: invalid --format %q (must be terminal, json, or sarif)\n", format)
 		return 2
 	}
 	if maxIncSet && (maxInconclusive < 0 || maxInconclusive > 1) {
@@ -267,7 +268,7 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	hasTraceB := len(traceBRecs) > 0
 	if err := cfg.ValidateRuntime(config.RuntimeOptions{
 		HasTraceB:           hasTraceB,
-		AllowMutations:      false,
+		AllowMutations:      allowMutations,
 		AllowUnverifiedAuth: allowUnverifiedAuth,
 		SourceActor:         sourceActor,
 		BaseURLOverride:     baseURL,
@@ -303,6 +304,7 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		Workers:             workers,
 		Budget:              budget,
 		AllowUnverifiedAuth: allowUnverifiedAuth,
+		AllowMutations:      allowMutations,
 		InsecureTLS:         insecureTLS,
 		EnvLookup:           os.LookupEnv,
 	})
@@ -311,18 +313,26 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if effectiveBaseURL == "" {
 		effectiveBaseURL = cfg.Target.BaseURL
 	}
+	mode := "read-only"
+	if allowMutations {
+		mode = "experimental-mutations"
+	}
 	repOpts := report.Options{
 		Profile:     profile,
-		Mode:        "read-only",
+		Mode:        mode,
 		ToolVersion: Version,
 		BaseURL:     effectiveBaseURL,
+		ConfigPath:  cfgPath,
 		Config:      cfg,
 	}
 
 	var rendered bytes.Buffer
-	if format == "json" {
+	switch format {
+	case "json":
 		err = report.RenderJSON(&rendered, res, repOpts)
-	} else {
+	case "sarif":
+		err = report.RenderSARIF(&rendered, res, repOpts)
+	default:
 		err = report.RenderTerminal(&rendered, res, repOpts)
 	}
 	if err != nil {

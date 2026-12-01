@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +40,7 @@ type Options struct {
 	Workers             int
 	Budget              time.Duration
 	AllowUnverifiedAuth bool
+	AllowMutations      bool
 	SkipPreflight       bool
 	InsecureTLS         bool
 	BreakerThreshold    int
@@ -85,6 +87,16 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 		sourceActor = opts.TraceA[0].Actor
 	}
 	hasTraceB := len(opts.TraceB) > 0
+	if opts.AllowMutations {
+		if guardErr := validateMutationGuards(opts, hasTraceB); guardErr != nil {
+			return oracle.FinalizeRun(oracle.FinalizeInput{
+				Config:         opts.Config,
+				HasTraceB:      hasTraceB,
+				PrecheckErrors: []oracle.IntegrityError{*guardErr},
+				DurationMs:     time.Since(start).Milliseconds(),
+			})
+		}
+	}
 
 	creds := opts.Credentials
 	if creds == nil {
@@ -146,23 +158,39 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 	}
 
 	findings := make([]oracle.Finding, len(aligned.Groups))
-	var runnableIdx []int
+	var runnableIdx, writeIdx, deleteIdx []int
 	for i, g := range aligned.Groups {
-		if g.Method != http.MethodGet {
-			findings[i] = skippedFinding(g, sourceActor, oracle.StatusSkippedUnpaired, "read-only-profile")
-			continue
-		}
 		if g.IsSharedPolicy {
 			findings[i] = skippedFinding(g, sourceActor, oracle.StatusSkippedPolicy, "shared-endpoint-policy")
 			continue
 		}
-		runnableIdx = append(runnableIdx, i)
+		if g.Method == http.MethodGet {
+			runnableIdx = append(runnableIdx, i)
+			continue
+		}
+		if !opts.AllowMutations {
+			findings[i] = skippedFinding(g, sourceActor, oracle.StatusSkippedUnpaired, "read-only-profile")
+			continue
+		}
+		if g.Method == http.MethodPut || g.Method == http.MethodPatch || g.Method == http.MethodDelete {
+			if _, ok := firstPairedMutation(g.MutationPairs); !ok {
+				findings[i] = skippedFinding(g, sourceActor, oracle.StatusSkippedUnpaired, firstUnpairedReason(g.MutationPairs))
+				continue
+			}
+			if g.Method == http.MethodDelete {
+				deleteIdx = append(deleteIdx, i)
+			} else {
+				writeIdx = append(writeIdx, i)
+			}
+			continue
+		}
+		findings[i] = skippedFinding(g, sourceActor, oracle.StatusSkippedUnpaired, "unsupported-mutation-method")
 	}
 
 	verifyPaths := collectVerifyPaths(opts.Config, inferredVerify)
 	threshold := opts.BreakerThreshold
 	if threshold <= 0 {
-		planned := len(runnableIdx)
+		planned := len(runnableIdx) + len(writeIdx) + len(deleteIdx)
 		if planned < 1 {
 			planned = 1
 		}
@@ -229,6 +257,18 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 		}()
 	}
 	wg.Wait()
+
+	if opts.AllowMutations {
+		runMutationPhase(budgetCtx, client, opts, aligned, writeIdx, sourceActor, creds, breaker, shortCircuit, recordCanaries, findings)
+		sort.SliceStable(deleteIdx, func(i, j int) bool {
+			di, dj := pathDepth(aligned.Groups[deleteIdx[i]].RouteTemplate), pathDepth(aligned.Groups[deleteIdx[j]].RouteTemplate)
+			if di != dj {
+				return di > dj
+			}
+			return aligned.Groups[deleteIdx[i]].RouteTemplate < aligned.Groups[deleteIdx[j]].RouteTemplate
+		})
+		runMutationPhase(budgetCtx, client, opts, aligned, deleteIdx, sourceActor, creds, breaker, shortCircuit, recordCanaries, findings)
+	}
 
 	var preErrors []oracle.IntegrityError
 	if bErr := breaker.Err(); bErr != nil {

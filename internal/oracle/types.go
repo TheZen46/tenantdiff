@@ -40,6 +40,7 @@ const (
 	BasisCanaryC1            ConfirmBasis = "C1_CANARY"
 	BasisExclusiveTransferC2 ConfirmBasis = "C2_TWIN_EXCLUSIVE"
 	BasisAdminOnlyBFLAC3     ConfirmBasis = "C3_ADMIN_ONLY"
+	BasisCausalWriteC4       ConfirmBasis = "C4_CAUSAL_WRITE"
 )
 
 // ProbeSnapshot holds parsed response metadata and flattened JSON leaves for one HTTP call.
@@ -48,6 +49,7 @@ type ProbeSnapshot struct {
 	StatusCode     int
 	Location       string
 	ContentType    string
+	ETag           string
 	RawBody        []byte
 	Leaves         []trace.JSONLeaf
 	ItemCount      int

@@ -4,6 +4,7 @@
 package executor
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -28,6 +29,10 @@ var (
 )
 
 func executeProbe(ctx context.Context, client *http.Client, cfg *config.Config, creds *auth.Credentials, actorID, baseOverride string, vec align.ProbeVector) oracle.ProbeSnapshot {
+	return executeHTTPProbe(ctx, client, cfg, creds, actorID, baseOverride, vec, nil, "", nil)
+}
+
+func executeHTTPProbe(ctx context.Context, client *http.Client, cfg *config.Config, creds *auth.Credentials, actorID, baseOverride string, vec align.ProbeVector, body []byte, contentType string, extraHeaders map[string]string) oracle.ProbeSnapshot {
 	targetURL, hostHeader, err := buildTargetURL(cfg, actorID, baseOverride, vec.Host, vec.EscapedPath, vec.RawQuery)
 	if err != nil {
 		return oracle.ProbeSnapshot{TransportError: err.Error()}
@@ -36,7 +41,11 @@ func executeProbe(ctx context.Context, client *http.Client, cfg *config.Config, 
 	if method == "" {
 		method = http.MethodGet
 	}
-	req, err := http.NewRequestWithContext(ctx, method, targetURL.String(), nil)
+	var bodyReader io.Reader
+	if len(body) > 0 {
+		bodyReader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, targetURL.String(), bodyReader)
 	if err != nil {
 		return oracle.ProbeSnapshot{TransportError: err.Error()}
 	}
@@ -49,6 +58,18 @@ func executeProbe(ctx context.Context, client *http.Client, cfg *config.Config, 
 			req.Header.Set(k, v)
 		}
 	}
+	for k, v := range extraHeaders {
+		if !strings.EqualFold(k, "Host") {
+			req.Header.Set(k, v)
+		}
+	}
+	if len(body) > 0 {
+		ct := contentType
+		if ct == "" {
+			ct = "application/json"
+		}
+		req.Header.Set("Content-Type", ct)
+	}
 	if strings.TrimSpace(vec.Host) != "" {
 		req.Host = hostHeader
 	}
@@ -59,7 +80,7 @@ func executeProbe(ctx context.Context, client *http.Client, cfg *config.Config, 
 	}
 	defer resp.Body.Close()
 
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxProbeBodyBytes))
+	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxProbeBodyBytes))
 	if readErr != nil {
 		return oracle.ProbeSnapshot{StatusCode: resp.StatusCode, TransportError: readErr.Error()}
 	}
@@ -69,12 +90,13 @@ func executeProbe(ctx context.Context, client *http.Client, cfg *config.Config, 
 		StatusCode:  resp.StatusCode,
 		Location:    resp.Header.Get("Location"),
 		ContentType: ct,
-		RawBody:     body,
+		ETag:        resp.Header.Get("ETag"),
+		RawBody:     respBody,
 	}
-	if (ct == "" || trace.IsJSONContentType(ct)) && len(body) > 0 {
-		if leaves, flatErr := trace.FlattenJSON(body); flatErr == nil {
+	if (ct == "" || trace.IsJSONContentType(ct)) && len(respBody) > 0 {
+		if leaves, flatErr := trace.FlattenJSON(respBody); flatErr == nil {
 			snap.Leaves = leaves
-			snap.ItemCount, snap.HasCollection = oracle.ComputeCardinality(body)
+			snap.ItemCount, snap.HasCollection = oracle.ComputeCardinality(respBody)
 		}
 	}
 	return snap

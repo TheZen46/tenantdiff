@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build, Vet, Race Tests, Licenses, Vulncheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build static binary check
+        env:
+          CGO_ENABLED: "0"
+        run: go build ./...
+
+      - name: Go vet
+        env:
+          CGO_ENABLED: "0"
+        run: go vet ./...
+
+      - name: Run tests with race detector
+        env:
+          CGO_ENABLED: "1"
+        run: go test -count=1 -race ./...
+
+      - name: Check dependency licenses
+        run: |
+          go install github.com/google/go-licenses/v2@v2.0.1
+          "$(go env GOPATH)/bin/go-licenses" check ./... --allowed_licenses=Apache-2.0,MIT,BSD-2-Clause,BSD-3-Clause,ISC
+
+      - name: Run govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          "$(go env GOPATH)/bin/govulncheck" ./...
+
+  dco:
+    name: DCO Signed-off-by Check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with full PR history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify DCO 1.1 Signed-off-by on PR commits
+        run: |
+          set -euo pipefail
+          commits=$(git rev-list --no-merges "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}")
+          if [ -z "$commits" ]; then
+            echo "No non-merge commits to check."
+            exit 0
+          fi
+          for sha in $commits; do
+            if ! git log -1 --format=%B "$sha" | grep -Eq '^Signed-off-by: .+ <.+@.+>'; then
+              echo "ERROR: Commit $sha is missing a valid DCO Signed-off-by trailer."
+              exit 1
+            fi
+          done

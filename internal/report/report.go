@@ -24,12 +24,13 @@ const JSONSchemaVersion = "1.0"
 
 var validEnvNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// Options controls terminal and JSON report rendering.
+// Options controls terminal, JSON, and SARIF report rendering.
 type Options struct {
 	Profile     string
 	Mode        string
 	ToolVersion string
 	BaseURL     string
+	ConfigPath  string
 	Config      *config.Config
 	CIMode      *bool
 }
@@ -179,8 +180,19 @@ func BuildSanitizedCurlPoC(f oracle.Finding, baseURL string, cfg *config.Config)
 		}
 	}
 
+	if method == "PUT" || method == "PATCH" {
+		field := "field"
+		if len(f.Evidence.LeakedFields) > 0 && isSafeHeaderToken(f.Evidence.LeakedFields[0]) {
+			field = f.Evidence.LeakedFields[0]
+		}
+		parts = append(parts, "-H", singleQuotePOSIX("Content-Type: application/json"), "-d", singleQuotePOSIX(fmt.Sprintf(`{"%s":"<write_canary>"}`, field)))
+	}
 	parts = append(parts, singleQuotePOSIX(targetURL))
-	return strings.Join(parts, " ")
+	cmd := strings.Join(parts, " ")
+	if method == "PUT" || method == "PATCH" || method == "DELETE" {
+		return "[MUTATION - DO NOT RUN ON PROD] " + cmd
+	}
+	return cmd
 }
 
 // RenderTerminal writes the "<10s rule" executive summary, prioritized findings, diagnostics,
