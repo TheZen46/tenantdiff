@@ -49,8 +49,11 @@ type MutationEvalInput struct {
 	Baseline              *config.Baseline
 }
 
+var singleObjectEnvelopeKeys = []string{"data", "item", "result", "record"}
+
 // BuildMutationPayload selects a clear-text readable string field from SBefore compatible
-// with origReqBody (rejecting write-only/masked fields) and emits a non-noop JSON payload.
+// with origReqBody (rejecting write-only/masked fields and unwrapping common single-object
+// response envelopes such as $.data.<field>) and emits a non-noop JSON payload.
 func BuildMutationPayload(method string, sBefore ProbeSnapshot, origReqBody, matchedBReqBody json.RawMessage, writeCanary string) (MutationPayload, bool) {
 	if method == "DELETE" {
 		return MutationPayload{}, true
@@ -66,47 +69,75 @@ func BuildMutationPayload(method string, sBefore ProbeSnapshot, origReqBody, mat
 	}
 
 	reqObj, hasReqObj := decodeJSONObject(origReqBody)
-	var targetPath string
+	var readPath, writePath string
 	if hasReqObj {
 		reqStrings := make(map[string]string)
 		collectStringPaths("$", reqObj, reqStrings, false)
 		for _, p := range sortedMapKeys(reqStrings) {
-			if _, ok := readable[p]; ok {
-				targetPath = p
+			if rp, ok := resolveReadablePath(readable, p); ok {
+				writePath, readPath = p, rp
 				break
 			}
 		}
-		if targetPath == "" {
+		if readPath == "" {
 			return MutationPayload{}, false
 		}
 	} else {
 		keys := sortedMapKeys(readable)
-		targetPath = keys[0]
+		readPath = keys[0]
+		writePath = stripEnvelopePrefix(readPath)
 		reqObj = make(map[string]any)
 	}
 
-	beforeVal := readable[targetPath]
+	beforeVal := readable[readPath]
 	var bVal string
 	if bObj, ok := decodeJSONObject(matchedBReqBody); ok {
 		bStrings := make(map[string]string)
 		collectStringPaths("$", bObj, bStrings, false)
-		if v, exists := bStrings[targetPath]; exists && v != "" && !isMaskedString(v) && v != beforeVal {
-			bVal = v
+		for _, candPath := range []string{writePath, readPath} {
+			if v, exists := bStrings[candPath]; exists && v != "" && !isMaskedString(v) && v != beforeVal {
+				bVal = v
+				break
+			}
 		}
 	}
 
 	targetVal := chooseTargetValue(beforeVal, bVal, writeCanary)
-	setNestedJSONPath(reqObj, targetPath, targetVal)
+	setNestedJSONPath(reqObj, writePath, targetVal)
 	encoded, err := json.Marshal(reqObj)
 	if err != nil {
 		return MutationPayload{}, false
 	}
 	return MutationPayload{
-		TargetField: targetPath,
+		TargetField: readPath,
 		BeforeValue: beforeVal,
 		TargetValue: targetVal,
 		Body:        encoded,
 	}, true
+}
+
+func resolveReadablePath(readable map[string]string, reqPath string) (string, bool) {
+	if _, ok := readable[reqPath]; ok {
+		return reqPath, true
+	}
+	suffix := strings.TrimPrefix(reqPath, "$")
+	for _, env := range singleObjectEnvelopeKeys {
+		cand := "$." + env + suffix
+		if _, ok := readable[cand]; ok {
+			return cand, true
+		}
+	}
+	return "", false
+}
+
+func stripEnvelopePrefix(readPath string) string {
+	for _, env := range singleObjectEnvelopeKeys {
+		pref := "$." + env + "."
+		if strings.HasPrefix(readPath, pref) {
+			return "$." + strings.TrimPrefix(readPath, pref)
+		}
+	}
+	return readPath
 }
 
 // EvaluateMutation deterministically evaluates a paired PUT/PATCH/DELETE probe with read-back.

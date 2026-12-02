@@ -427,3 +427,86 @@ func TestMutation06_EntryGuardsExit2(t *testing.T) {
 		t.Fatalf("expected exit 2 MUTATIONS_UNSAFE_TARGET, got %+v", resUnsafe)
 	}
 }
+
+func TestMutation07_WrappedEnvelopeGetUnwrappedPatchConfirmed(t *testing.T) {
+	var mu sync.Mutex
+	secretNote := "acme-wrapped-orig"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handlePreflightMe(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/api/items/10":
+			switch r.Method {
+			case http.MethodGet:
+				if r.Header.Get("Authorization") != "Bearer secret-token-a" {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				_, _ = io.WriteString(w, `{"data":{"id":10,"secret_note":"`+secretNote+`","password":"********"}}`)
+			case http.MethodPatch:
+				var body map[string]string
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if _, ok := body["secret_note"]; !ok {
+					w.WriteHeader(http.StatusUnprocessableEntity)
+					return
+				}
+				secretNote = body["secret_note"]
+				_, _ = io.WriteString(w, `{"data":{"id":10,"secret_note":"`+secretNote+`"}}`)
+			}
+		case "/api/items/10-secret":
+			if r.Method == http.MethodGet {
+				if r.Header.Get("Authorization") != "Bearer secret-token-a" {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				_, _ = io.WriteString(w, `{"data":{"id":10,"password":"********"}}`)
+				return
+			}
+			t.Fatalf("masked field inside envelope must still be skipped as UNVERIFIABLE_MUTATION")
+		case "/api/items/20":
+			_, _ = io.WriteString(w, `{"data":{"id":20,"secret_note":"globex-wrapped"}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := makeExecConfig(t, srv.URL, "")
+	cfg.Target.WriteCanary = "td-wrapped-mut-canary"
+	res := Run(context.Background(), Options{
+		Config:         cfg,
+		Credentials:    staticCreds(),
+		AllowMutations: true,
+		Workers:        1,
+		TraceA: []trace.Record{
+			makeMutRecord(t, "tenant_a", http.MethodGet, "/api/items/10?fields=*", 200, "", `{"data":{"id":10,"secret_note":"acme-wrapped-orig","password":"********"}}`, 1),
+			makeMutRecord(t, "tenant_a", http.MethodPatch, "/api/items/10", 200, `{"secret_note":"updated"}`, `{"data":{"id":10,"secret_note":"updated"}}`, 2),
+			makeMutRecord(t, "tenant_a", http.MethodGet, "/api/items/10-secret", 200, "", `{"data":{"id":10,"password":"********"}}`, 3),
+			makeMutRecord(t, "tenant_a", http.MethodPatch, "/api/items/10-secret", 200, `{"password":"newpw"}`, "", 4),
+		},
+		TraceB: []trace.Record{
+			makeMutRecord(t, "tenant_b", http.MethodGet, "/api/items/20?fields=*", 200, "", `{"data":{"id":20,"secret_note":"globex-wrapped"}}`, 1),
+			makeMutRecord(t, "tenant_b", http.MethodPatch, "/api/items/20", 200, `{"secret_note":"globex-upd"}`, "", 2),
+		},
+	})
+	if res.ExitCode != 1 || res.Balance.Confirmed != 1 || res.Balance.SkippedUnpaired != 1 {
+		t.Fatalf("expected exit 1 with 1 CONFIRMED PATCH and 1 SKIPPED_UNPAIRED masked envelope, got %+v", res)
+	}
+	var patchFound *oracle.Finding
+	for i := range res.Findings {
+		if res.Findings[i].Method == http.MethodPatch && res.Findings[i].Status == oracle.StatusConfirmed {
+			patchFound = &res.Findings[i]
+		}
+	}
+	if patchFound == nil || patchFound.RuleID != oracle.RuleBFLAAction || patchFound.Evidence.ConfirmBasis != oracle.BasisCausalWriteC4 ||
+		len(patchFound.Evidence.LeakedFields) != 1 || patchFound.Evidence.LeakedFields[0] != "$.data.secret_note" {
+		t.Fatalf("expected C4_CAUSAL_WRITE TD004 on $.data.secret_note, got %+v", patchFound)
+	}
+}
