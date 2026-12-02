@@ -4,9 +4,9 @@ All notable changes to `tenantdiff` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0-rc.1] - 2026-12-01
+## [0.1.0-rc.1] - 2026-12-02
 
-**Status:** Feature-frozen `v0.1` release candidate. Real-app Tier-1 benchmark metrics are `PENDING REAL-APP RUN` (external `tenantdiff-benchmarks` GitHub Actions harness prepared; execution pending).
+**Status:** Feature-frozen `v0.1` pre-release published (`b530b29`). Real-app Tier-1 & Cold Holdout Blind benchmark results recorded against `v0.1.0-rc.1` in `TheZen46/tenantdiff-benchmarks` ([Run 46966715160](https://github.com/TheZen46/tenantdiff-benchmarks/actions/runs/46966715160)): `0%` `CONFIRMED` FPR across Grafana `8.3.5`, Directus `10.13.1`, and Gitea `1.25.4`; `CVE-2022-21713` (`TD001`, `80 ms`) + Directus controlled Read-Only (`TD001`, `40 ms`) and GET-paired `PATCH` (`TD004`, `60 ms`) confirmed; Gitea cold run also hit `1` `INCONCLUSIVE` (`a1-dead-or-empty` on empty `[]` `/hooks`, `33.33%` -> `exit 2`).
 
 ### Added
 - **`internal/config`:** Strict `tenantdiff.yaml` (`schema_version: 1`) loader with unknown-field checks, v0.2 field rejections, named `tenant_context` slots, Secret-Tripwire on actor context headers, `tdv1:` field-sensitive baseline (`tenantdiff.baseline.json`), and runtime fail-fast guards.

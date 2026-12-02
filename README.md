@@ -175,15 +175,20 @@ unverified_ratio  = (Inconclusive + SkippedBudget) / (Evaluated + Inconclusive +
 
 ---
 
-## Benchmarks (Tier-1 Real-App Corpus)
+## Benchmarks (Tier-1 Real-App Corpus on `v0.1.0-rc.1`)
 
-External reproducible harnesses live in the separate `tenantdiff-benchmarks` repository (`ADR-005`) so AGPL/BSL containers remain cleanly isolated.
+External reproducible black-box harnesses live in [`TheZen46/tenantdiff-benchmarks`](https://github.com/TheZen46/tenantdiff-benchmarks) (`ADR-005`) so AGPL/BSL containers remain isolated. Measurements below come verbatim from GitHub Actions (`ubuntu-latest`) run [46966715160](https://github.com/TheZen46/tenantdiff-benchmarks/actions/runs/46966715160) against frozen release tag [`v0.1.0-rc.1`](https://github.com/TheZen46/tenantdiff/releases/tag/v0.1.0-rc.1):
 
-| Target | Class / Scenario | Status | FPR (`CONFIRMED`) | `unverified_ratio` | CLI Check Latency |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Grafana OSS** (`8.3.4` vs `8.3.5`) | `CVE-2022-21713` (Teams Read IDOR & Partial Metadata Leak) + Clean Negative | `PENDING REAL-APP RUN` | `PENDING REAL-APP RUN` | `PENDING REAL-APP RUN` | `PENDING REAL-APP RUN` |
-| **Directus** (`10.13.x`, `sqlite3`) | Node.js Real-App FPR + Controlled `?fields=*` & `PATCH` GET-Paired | `PENDING REAL-APP RUN` | `PENDING REAL-APP RUN` | `PENDING REAL-APP RUN` | `PENDING REAL-APP RUN` |
-| **Gitea** (`1.25.4+`, Holdout Blind) | Holdout Blind Clean Negative + P1/P2/P3 REST JSON Controlled Patches | `PENDING REAL-APP RUN` | `PENDING REAL-APP RUN` | `PENDING REAL-APP RUN` | `PENDING REAL-APP RUN` |
+| Target | Class / Scenario | Observed Outcome | FPR (`CONFIRMED`) | `unverified_ratio` | CLI Check Latency |
+| :--- | :--- | :--- | :---: | :---: | :---: |
+| **Grafana OSS** (`8.3.4` vuln) | `CVE-2022-21713` (Teams Read IDOR `GET /api/teams/{id}`) | `exit 1` (`CONFIRMED=1` `TD001`, `PASS=2`) | `0%` | `0.00%` | `80 ms` |
+| **Grafana OSS** (`8.3.5` fixed) | Clean Negative (`8.3.5` patched Teams API) | `exit 0` (`CONFIRMED=0`, `PASS=3`) | `0%` | `0.00%` | `78 ms` |
+| **Directus** (`10.13.1`, `sqlite3`) | Clean Negative (RBAC tenant-scoped `invoices`, `/users/me`) | `exit 0` (`CONFIRMED=0`, `PASS=2`) | `0%` | `0.00%` | `44 ms` |
+| **Directus** (`10.13.1`, `sqlite3`) | Controlled Read-Only (`?fields=*` on `invoices`) | `exit 1` (`CONFIRMED=1` `TD001`, `PASS=1`) | `0%` | `0.00%` | `40 ms` |
+| **Directus** (`10.13.1`, `sqlite3`) | Controlled `--allow-mutations` (`GET`-paired `PATCH` on `invoices`) | `exit 1` (`CONFIRMED=2`: `TD001` + `TD004` `C4`, `PASS=1`) | `0%` | `0.00%` | `60 ms` |
+| **Gitea** (`1.25.4`, Holdout Blind) | Cold Clean Negative (unmodified `/api/v1/` repos, user, version, hooks) | `exit 2` (`CONFIRMED=0`, `PASS=2`, `INCONCLUSIVE=1`) | `0%` | `33.33%` | `110 ms` |
+
+> **Holdout Blind Disclosure (Phase D anti-leakage protocol):** `Gitea 1.25.4` was executed once cold after freezing `v0.1.0-rc.1` with zero post-holdout code tuning. It produced **0 false positives (`CONFIRMED=0`)**, while `GET /api/v1/orgs/org_alpha/hooks` returned an unseeded empty array `[]` (`INCONCLUSIVE: a1-dead-or-empty`), raising `unverified_ratio` to `33.33%` (`exit 2`, `UNVERIFIED_RATIO_EXCEEDED`). In addition, host cleanup of UID-1000 container files exited non-zero after artifact upload. Controlled Gitea REST patches P1–P3 are documented in `holdout-gitea/EXPECTED_MATRIX.md`.
 
 ---
 
