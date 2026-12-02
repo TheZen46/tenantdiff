@@ -24,7 +24,7 @@ const (
 	StatusSkippedPolicy   Status = "SKIPPED_POLICY"
 )
 
-// RuleID identifies the v0.1 Read-Only finding rule code.
+// RuleID identifies the v0.1 finding rule code (TD001-TD005).
 type RuleID string
 
 const (
@@ -32,6 +32,7 @@ const (
 	RuleBOLAPartialLeak RuleID = "TD002"
 	RuleBOLAUnauth      RuleID = "TD003"
 	RuleBFLAAction      RuleID = "TD004"
+	RuleBOLAMutation    RuleID = "TD005"
 )
 
 // ConfirmBasis identifies the deterministic proof mechanism behind a CONFIRMED finding.

@@ -22,14 +22,14 @@ func TestRenderSARIF_SchemaAndUniquePartialFingerprints(t *testing.T) {
 	res.Findings = append(res.Findings,
 		oracle.Finding{
 			Status:        oracle.StatusConfirmed,
-			RuleID:        oracle.RuleBFLAAction,
+			RuleID:        oracle.RuleBOLAMutation,
 			Fingerprint:   "tdv1:44444444444444444444444444444444",
 			Method:        "PATCH",
 			RouteTemplate: "/api/docs/{id}",
 			SourceActor:   "tenant_a",
 			ProbeActor:    "tenant_b",
 			Evidence: oracle.SanitizedEvidence{
-				RuleID:           oracle.RuleBFLAAction,
+				RuleID:           oracle.RuleBOLAMutation,
 				ConfirmBasis:     oracle.BasisCausalWriteC4,
 				Reason:           "causal-write-confirmed",
 				LeakedFields:     []string{"title"},
@@ -80,8 +80,8 @@ func TestRenderSARIF_SchemaAndUniquePartialFingerprints(t *testing.T) {
 		t.Fatalf("unexpected SARIF envelope: %+v", doc1)
 	}
 	run := doc1.Runs[0]
-	if len(run.Tool.Driver.Rules) != 4 {
-		t.Fatalf("expected 4 SARIF rules (TD001..TD004), got %d", len(run.Tool.Driver.Rules))
+	if len(run.Tool.Driver.Rules) != 5 {
+		t.Fatalf("expected 5 SARIF rules (TD001..TD005), got %d", len(run.Tool.Driver.Rules))
 	}
 	// Only 2 CONFIRMED + 1 SUSPECTED should be emitted (PASS & BASELINED excluded).
 	if len(run.Results) != 3 {

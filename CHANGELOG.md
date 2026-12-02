@@ -4,6 +4,13 @@ All notable changes to `tenantdiff` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0] - 2026-12-02
+
+**First stable release (`v0.1.0`).** Includes the full Read-Only BOLA/IDOR/partial-leak/BFLA differential oracle, passive localhost recorder, `--allow-mutations` (`experimental`) causal write verification, Terminal / JSON `1.0` / SARIF `2.1.0` renderers, and `SKIPPED_EMPTY` handling validated against `Grafana 8.3.4`/`8.3.5`, `Directus 10.13.1`, and `Gitea 1.25.4` (`0%` `CONFIRMED` FPR and `0.00%` `unverified_ratio`).
+
+### Fixed
+- **`internal/oracle` & `internal/report` (`TD005` `BOLA_MUTATION` alignment):** Mapped cross-tenant `C4_CAUSAL_WRITE` findings to canonical `TD005` (`BOLA_MUTATION`, `CWE-639`) in accordance with `docs/design/02-contracts-and-schemas.md` §6.2, preserving `TD004` (`BFLA_ACTION`, `CWE-863`) for same-tenant cross-role / `admin_only` actions and `TD003` (`BOLA_UNAUTH`, `CWE-862`) for anonymous writes, and registered `TD001`–`TD005` in SARIF 2.1.0 driver rules.
+
 ## [0.1.0-rc.2] - 2026-12-02
 
 **Status:** Release candidate published (`v0.1.0-rc.2`, commit `780d4e8`). All 3 Tier-1 + Gitea benchmark jobs passed 100% green in [`TheZen46/tenantdiff-benchmarks` Run 46971078077](https://github.com/TheZen46/tenantdiff-benchmarks/actions/runs/46971078077) with **`0%` FPR (`CONFIRMED=0`, `SUSPECTED=0`, `INCONCLUSIVE=0`, `unverified_ratio=0.00%`)** across `Grafana 8.3.5` (`22` routes), `Directus 10.13.1` (`22` routes), and `Gitea 1.25.4` (`17` routes), plus `100%` detection on `CVE-2022-21713` and all controlled read/write/BFLA regressions.

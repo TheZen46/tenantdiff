@@ -117,7 +117,7 @@ func TestMutation01_PatchWriteBOLAConfirmed(t *testing.T) {
 	})
 
 	if res.ExitCode != 1 || res.Balance.Confirmed != 1 || !getAfterPatch {
-		t.Fatalf("expected CONFIRMED TD004 exit 1 with read-back after PATCH, got %+v", res)
+		t.Fatalf("expected CONFIRMED TD005 exit 1 with read-back after PATCH, got %+v", res)
 	}
 	var mutFinding *oracle.Finding
 	for i := range res.Findings {
@@ -125,8 +125,8 @@ func TestMutation01_PatchWriteBOLAConfirmed(t *testing.T) {
 			mutFinding = &res.Findings[i]
 		}
 	}
-	if mutFinding == nil || mutFinding.RuleID != oracle.RuleBFLAAction || mutFinding.Evidence.ConfirmBasis != oracle.BasisCausalWriteC4 {
-		t.Fatalf("expected C4_CAUSAL_WRITE TD004 on PATCH, got %+v", mutFinding)
+	if mutFinding == nil || mutFinding.RuleID != oracle.RuleBOLAMutation || mutFinding.Evidence.ConfirmBasis != oracle.BasisCausalWriteC4 {
+		t.Fatalf("expected C4_CAUSAL_WRITE TD005 on PATCH, got %+v", mutFinding)
 	}
 }
 
@@ -505,8 +505,8 @@ func TestMutation07_WrappedEnvelopeGetUnwrappedPatchConfirmed(t *testing.T) {
 			patchFound = &res.Findings[i]
 		}
 	}
-	if patchFound == nil || patchFound.RuleID != oracle.RuleBFLAAction || patchFound.Evidence.ConfirmBasis != oracle.BasisCausalWriteC4 ||
+	if patchFound == nil || patchFound.RuleID != oracle.RuleBOLAMutation || patchFound.Evidence.ConfirmBasis != oracle.BasisCausalWriteC4 ||
 		len(patchFound.Evidence.LeakedFields) != 1 || patchFound.Evidence.LeakedFields[0] != "$.data.secret_note" {
-		t.Fatalf("expected C4_CAUSAL_WRITE TD004 on $.data.secret_note, got %+v", patchFound)
+		t.Fatalf("expected C4_CAUSAL_WRITE TD005 on $.data.secret_note, got %+v", patchFound)
 	}
 }

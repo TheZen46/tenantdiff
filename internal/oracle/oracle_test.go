@@ -303,3 +303,62 @@ canaries:
 		t.Fatalf("expected exit 2 ZERO_EVALUATED_ENDPOINTS when E_eval==0, got %+v", rZero)
 	}
 }
+
+func TestEvaluateMutation_RuleIDMapping(t *testing.T) {
+	cfg := mustOracleConfig(t, `
+schema_version: 1
+target: { base_url: http://127.0.0.1:8080, ephemeral: true }
+actors:
+  tenant_a: { tenant: acme, role: admin, verify_url: /me, auth: { env: { Authorization: { var: A } } } }
+  tenant_b: { tenant: globex, role: member, verify_url: /me, auth: { env: { Authorization: { var: B } } } }
+  low_a:    { tenant: acme, role: viewer, verify_url: /me, auth: { env: { Authorization: { var: L } } } }
+`)
+	sBefore := ProbeSnapshot{
+		StatusCode:  200,
+		ContentType: "application/json",
+		Leaves:      []trace.JSONLeaf{{Path: "$.note", Type: trace.LeafString, Value: "old"}},
+	}
+	sAfter := ProbeSnapshot{
+		StatusCode:  200,
+		ContentType: "application/json",
+		Leaves:      []trace.JSONLeaf{{Path: "$.note", Type: trace.LeafString, Value: "new"}},
+	}
+	okProbe := ProbeSnapshot{StatusCode: 200, ContentType: "application/json"}
+
+	cases := []struct {
+		name       string
+		probeActor string
+		adminOnly  bool
+		wantRule   RuleID
+	}{
+		{"cross_tenant_write", "tenant_b", false, RuleBOLAMutation},
+		{"same_tenant_low_role_write", "low_a", false, RuleBFLAAction},
+		{"declared_admin_only_write", "tenant_b", true, RuleBFLAAction},
+		{"unauthenticated_write", "anonymous", false, RuleBOLAUnauth},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := EvaluateMutation(MutationEvalInput{
+				Group: align.AlignedGroup{
+					Method:        "PATCH",
+					RouteTemplate: "/api/items/{id}",
+					Lane:          align.LaneTwinMatched,
+					IsAdminOnly:   tc.adminOnly,
+				},
+				SourceActor: "tenant_a",
+				ProbeActor:  tc.probeActor,
+				Vector:      align.ProbeVector{Method: "PATCH", EscapedPath: "/api/items/1", ProbeActor: tc.probeActor},
+				SBefore:     sBefore,
+				Probe:       okProbe,
+				SAfter:      &sAfter,
+				TargetField: "$.note",
+				BeforeValue: "old",
+				TargetValue: "new",
+				Config:      cfg,
+			})
+			if f.Status != StatusConfirmed || f.RuleID != tc.wantRule || f.Evidence.ConfirmBasis != BasisCausalWriteC4 {
+				t.Fatalf("expected CONFIRMED %s (C4), got %+v", tc.wantRule, f)
+			}
+		})
+	}
+}

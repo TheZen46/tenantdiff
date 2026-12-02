@@ -73,6 +73,8 @@ func RuleMeta(id oracle.RuleID) (string, string) {
 		return "BOLA_UNAUTH", "CWE-862"
 	case oracle.RuleBFLAAction:
 		return "BFLA_ACTION", "CWE-863"
+	case oracle.RuleBOLAMutation:
+		return "BOLA_MUTATION", "CWE-639"
 	default:
 		return "UNKNOWN", ""
 	}

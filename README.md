@@ -8,7 +8,7 @@
 
 ### What `tenantdiff` solves
 - **Authorization coverage drift in CI:** automatically replays functional API traces recorded from your existing integration/E2E suite across peer tenants, lower-privileged roles, and unauthenticated requests.
-- **Partial field leakage & silent regressions:** detects responses that return `200 OK` while leaking another tenant's records, nested fields, or metadata (`TD001`–`TD003`), or fail to enforce ownership on paired writes/deletes (`TD004`).
+- **Partial field leakage & silent regressions:** detects responses that return `200 OK` while leaking another tenant's records, nested fields, or metadata (`TD001`–`TD003`), cross-role BFLA exposure (`TD004`), or broken ownership enforcement on paired writes/deletes (`TD005`).
 - **Deterministic verdicts without opaque heuristics:** uses explicit canaries (`C1`), Twin-Trace cross-tenant exclusivity (`C2`), declared admin routes (`C3`), and causal read-back (`C4` opt-in), with a 100% closed coverage balance.
 
 ### When NOT to use `tenantdiff`
@@ -21,11 +21,14 @@
 
 ## Quickstart (< 5 Minutes)
 
-### 1. Build (or download a release archive)
+### 1. Install or build from source
 
-Requires Go `1.27+` (or grab a static binary from Releases):
+Download a pre-built static archive (`linux`/`darwin`/`windows`, `amd64`/`arm64` + `checksums.txt`) from [GitHub Releases (`v0.1.0`)](https://github.com/TheZen46/tenantdiff/releases/tag/v0.1.0), install with Go `1.27+`, or build from source:
 
 ```bash
+go install github.com/TheZen46/tenantdiff/cmd/tenantdiff@v0.1.0
+
+# Or build locally from a cloned checkout:
 CGO_ENABLED=0 go build -o tenantdiff ./cmd/tenantdiff
 ```
 
@@ -130,7 +133,7 @@ Exit code precedence is strictly deterministic: **`exit 1 > exit 2 > exit 0`**.
 | Exit Code | Meaning | Blocking Trigger |
 | :---: | :--- | :--- |
 | **`0`** | Pass | `CONFIRMED == 0`, zero integrity errors, `CanaryAudit` passed, `unverified_ratio <= 0.20`, `Evaluated > 0`. |
-| **`1`** | Vulnerability Found | `CONFIRMED >= 1` (`TD001`–`TD004`), wins even if the run is `degraded: true`. |
+| **`1`** | Vulnerability Found | `CONFIRMED >= 1` (`TD001`–`TD005`), wins even if the run is `degraded: true`. |
 | **`2`** | Integrity / Config / Auth Error | Schema invalid, `SECRET_IN_TRACE`, `AUTH_RESOLVE_FAILED`, `PREFLIGHT_FAILED`, `AUTH_BROKEN`, `CANARY_AUDIT_FAILED`, `INSUFFICIENT_ORACLE_INPUT`, `--allow-mutations` safety guard failure, `Evaluated == 0`, or `unverified_ratio > max_inconclusive_ratio`. |
 
 ### Closed 100% Coverage Equation
@@ -143,7 +146,7 @@ unverified_ratio  = (Inconclusive + SkippedBudget) / (Evaluated + Inconclusive +
 
 | Status | Rule / Meaning | In `unverified_ratio`? |
 | :--- | :--- | :--- |
-| **`CONFIRMED`** | Deterministic proof: `C1_CANARY` (declared canary hit), `C2_TWIN_EXCLUSIVE` (Twin-Trace exclusive non-prose transfer), `C3_ADMIN_ONLY` (declared `admin_only` BFLA), or `C4_CAUSAL_WRITE` (verified read-back state change with `--allow-mutations`). Rules: `TD001` `BOLA_READ` (CWE-639), `TD002` `BOLA_PARTIAL_LEAK` (CWE-200), `TD003` `BOLA_UNAUTH` (CWE-862), `TD004` `BFLA_ACTION` (CWE-863). | Denominator (`Evaluated`) |
+| **`CONFIRMED`** | Deterministic proof: `C1_CANARY` (declared canary hit), `C2_TWIN_EXCLUSIVE` (Twin-Trace exclusive non-prose transfer), `C3_ADMIN_ONLY` (declared `admin_only` BFLA), or `C4_CAUSAL_WRITE` (verified read-back state change with `--allow-mutations`). Rules: `TD001` `BOLA_READ` (CWE-639), `TD002` `BOLA_PARTIAL_LEAK` (CWE-200), `TD003` `BOLA_UNAUTH` (CWE-862), `TD004` `BFLA_ACTION` (CWE-863), `TD005` `BOLA_MUTATION` (CWE-639). | Denominator (`Evaluated`) |
 | **`SUSPECTED`** | Non-confirmed overlap (e.g., `C2` high-entropy prose downgraded, `lane3-no-canary`, weak overlap, or `total_count` metadata leak). Non-blocking warning (`warning` in SARIF). | Denominator (`Evaluated`) |
 | **`PASS`** | Live owner `2xx`, explicit `401`/`403`/`404`/`410`, redirect/HTML auth wall, soft error, `own-resource-collision`, or mutation silent-ignore / verified `R_B` control probe deny. | Denominator (`Evaluated`) |
 | **`BASELINED`** | Matches an exact field-sensitive `tdv1:` entry in `tenantdiff.baseline.json`. | Denominator (`Evaluated`) |
@@ -166,7 +169,7 @@ unverified_ratio  = (Inconclusive + SkippedBudget) / (Evaluated + Inconclusive +
 
 ## Scope: `v0.1` vs `v0.2+`
 
-| Capability | `v0.1` (`v0.1.0-rc.2`) | Deferred to `v0.2+` |
+| Capability | `v0.1.0` | Deferred to `v0.2+` |
 | :--- | :--- | :--- |
 | **Trace Ingestion** | Passive localhost HTTP/1.1 proxy (`record`) + public `trace.jsonl` v1.0 schema | HAR `1.2` converter, OpenAPI spec ingestion |
 | **Authentication** | Static env headers + 1-shot pre-run `acquire` + mid-run Auth Circuit Breaker | Mid-flight `refresh`/`sign`, per-request CSRF/HMAC hooks, stateful cookie jar |
@@ -187,19 +190,19 @@ External reproducible black-box harnesses live in [`TheZen46/tenantdiff-benchmar
 | **Grafana OSS** (`8.3.4` vuln) | **Historical CVE:** `CVE-2022-21713` (`GET /api/teams/{id}`) | `22` | `exit 1` (`CONFIRMED=1` `TD001`, `PASS=16`, `SKIPPED_EMPTY=3`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `196 ms` |
 | **Grafana OSS** (`8.3.5` fixed) | Clean Negative (patched Teams + UUID folders/dashboards/lists/empty endpoints) | `22` | `exit 0` (`CONFIRMED=0`, `SUSPECTED=0`, `PASS=17`, `SKIPPED_EMPTY=3`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `198 ms` |
 | **Directus** (`10.13.1`, `sqlite3`) | Clean Negative (RBAC-scoped collections, queries, `/users/me`, `archived_notes`, `/presets`) | `22` | `exit 0` (`CONFIRMED=0`, `SUSPECTED=0`, `PASS=17`, `SKIPPED_EMPTY=2`, `SKIPPED_UNPAIRED=1`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `423 ms` |
-| **Directus** (`10.13.1`, `sqlite3`) | Controlled Read-Only RBAC (`?fields=*` on `invoices`) | `22` | `exit 1` (`CONFIRMED=4` incl. `TD001`, `PASS=13`, `SKIPPED_EMPTY=2`, `SKIPPED_UNPAIRED=1`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `380 ms` |
-| **Directus** (`10.13.1`, `sqlite3`) | Controlled `--allow-mutations` (`GET`-paired `PATCH` on `invoices`) | `22` | `exit 1` (`CONFIRMED=5` incl. `TD004` `C4_CAUSAL_WRITE`, `PASS=13`, `SKIPPED_EMPTY=2`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `417 ms` |
+| **Directus** (`10.13.1`, `sqlite3`) | Controlled Read-Only RBAC/policy misconfiguration (`?fields=*` on `invoices`) | `22` | `exit 1` (`CONFIRMED=4` incl. `TD001`, `PASS=13`, `SKIPPED_EMPTY=2`, `SKIPPED_UNPAIRED=1`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `380 ms` |
+| **Directus** (`10.13.1`, `sqlite3`) | Controlled `--allow-mutations` RBAC/policy misconfiguration (`GET`-paired `PATCH` on `invoices`) | `22` | `exit 1` (`CONFIRMED=5` incl. `TD005` `C4_CAUSAL_WRITE`, `PASS=13`, `SKIPPED_EMPTY=2`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `417 ms` |
 
-### Gitea `1.25.4` (Holdout Initial Cold Run on `rc.1` -> Post-Fix Validation on `rc.2`)
+### Gitea `1.25.4` (Holdout Initial Cold Run on `rc.1` -> Post-Fix Validation)
 
 | Target | Class / Scenario | Routes | Observed Outcome | FPR (`CONFIRMED`) | `unverified_ratio` | CLI Latency |
 | :--- | :--- | :---: | :--- | :---: | :---: | :---: |
-| **Gitea** (`1.25.4`, `rc.2` post-fix) | Clean Negative (private orgs/repos/labels, user/orgs/emails, empty hooks/issues/milestones) | `17` | `exit 0` (`CONFIRMED=0`, `SUSPECTED=0`, `PASS=11`, `SKIPPED_EMPTY=3`, `SKIPPED_UNPAIRED=1`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `269 ms` |
-| **Gitea** (`1.25.4`, `rc.2` post-fix) | Controlled `P1` Read IDOR (collaborator `read` misconfiguration) | `17` | `exit 1` (`CONFIRMED=6` incl. `TD001`, `PASS=5`, `SKIPPED_EMPTY=3`, `SKIPPED_UNPAIRED=1`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `291 ms` |
-| **Gitea** (`1.25.4`, `rc.2` post-fix) | Controlled `P2` Causal Write (`--allow-mutations` `PATCH` label) | `17` | `exit 1` (`CONFIRMED=7` incl. `TD004` `C4_CAUSAL_WRITE`, `PASS=5`, `SKIPPED_EMPTY=3`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `339 ms` |
-| **Gitea** (`1.25.4`, `rc.2` post-fix) | Controlled `P3` Org-Admin BFLA (`Owners` team `admin_only` exposure) | `17` | `exit 1` (`CONFIRMED=8` incl. `TD004` `C3_ADMIN_ONLY`, `PASS=3`, `SKIPPED_EMPTY=3`, `SKIPPED_UNPAIRED=1`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `306 ms` |
+| **Gitea** (`1.25.4`, post-fix) | Clean Negative (private orgs/repos/labels, user/orgs/emails, empty hooks/issues/milestones) | `17` | `exit 0` (`CONFIRMED=0`, `SUSPECTED=0`, `PASS=11`, `SKIPPED_EMPTY=3`, `SKIPPED_UNPAIRED=1`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `269 ms` |
+| **Gitea** (`1.25.4`, post-fix) | Controlled `P1` RBAC/policy misconfiguration (collaborator `read` grant -> Read IDOR) | `17` | `exit 1` (`CONFIRMED=6` incl. `TD001`, `PASS=5`, `SKIPPED_EMPTY=3`, `SKIPPED_UNPAIRED=1`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `291 ms` |
+| **Gitea** (`1.25.4`, post-fix) | Controlled `P2` RBAC/policy misconfiguration (`write` grant + `--allow-mutations` `PATCH` label) | `17` | `exit 1` (`CONFIRMED=7` incl. `TD005` `C4_CAUSAL_WRITE`, `PASS=5`, `SKIPPED_EMPTY=3`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `339 ms` |
+| **Gitea** (`1.25.4`, post-fix) | Controlled `P3` RBAC/policy misconfiguration (`Owners` team `admin_only` exposure -> BFLA) | `17` | `exit 1` (`CONFIRMED=8` incl. `TD004` `C3_ADMIN_ONLY`, `PASS=3`, `SKIPPED_EMPTY=3`, `SKIPPED_UNPAIRED=1`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `306 ms` |
 
-> **Holdout Blind Disclosure (Phase D anti-leakage protocol):** `Gitea 1.25.4` was first executed cold (strict blind) on frozen [`v0.1.0-rc.1`](https://github.com/TheZen46/tenantdiff/releases/tag/v0.1.0-rc.1) (run [46966715160](https://github.com/TheZen46/tenantdiff-benchmarks/actions/runs/46966715160)), yielding **`0%` `CONFIRMED` FPR** and revealing `INCONCLUSIVE` on unseeded `200 []` `/hooks`. After implementing the generic [`SKIPPED_EMPTY`](docs/design/03-detection-oracle.md#32-tabella-di-verit%C3%A0-completa-degli-stati) classification (no Gitea-specific rules), `v0.1.0-rc.2` was validated against the expanded `17`-route Gitea suite and controlled P1–P3 RBAC misconfigurations on unmodified `gitea/gitea:1.25.4` as a **post-fix (no longer blind)** validation.
+> **Methodology & Holdout Disclosure:** Only **Grafana `8.3.4` (`CVE-2022-21713`)** is an unmodified historical CVE. All **Directus `10.13.1`** and **Gitea `1.25.4`** positive scenarios (`P1`–`P3`) are **controlled RBAC/policy misconfigurations** applied via official application APIs on unmodified container images (never source-code patches). Under Phase D anti-leakage rules, `Gitea 1.25.4` was first executed cold (strict blind) on frozen [`v0.1.0-rc.1`](https://github.com/TheZen46/tenantdiff/releases/tag/v0.1.0-rc.1) (run [46966715160](https://github.com/TheZen46/tenantdiff-benchmarks/actions/runs/46966715160)), yielding **`0%` `CONFIRMED` FPR** and revealing `INCONCLUSIVE` on unseeded `200 []` `/hooks`. After implementing the generic [`SKIPPED_EMPTY`](docs/design/03-detection-oracle.md#32-tabella-di-verit%C3%A0-completa-degli-stati) classification (no Gitea-specific rules), Gitea `1.25.4` was validated against the expanded `17`-route suite and controlled RBAC/policy misconfigurations as a **post-fix (no longer blind)** validation.
 
 ---
 

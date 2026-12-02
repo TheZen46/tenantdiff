@@ -461,7 +461,7 @@ policy:
 		t.Fatalf("expected exit 2 MUTATIONS_REQUIRE_TRACE_B, got code=%d stderr=%q", code, stderr)
 	}
 
-	// 2. Live --allow-mutations + --format sarif --out -> exit 1 + valid SARIF 2.1.0 with TD004.
+	// 2. Live --allow-mutations + --format sarif --out -> exit 1 + valid SARIF 2.1.0 with TD005.
 	sarifPath := filepath.Join(dir, "tenantdiff.sarif")
 	code, _, stderr = runBinary(t, bin, env,
 		"check", "--allow-mutations", "--config", cfgPath, "--trace-a", traceA, "--trace-b", traceB, "--format", "sarif", "--out", sarifPath)
@@ -489,7 +489,7 @@ policy:
 		t.Fatalf("unexpected SARIF structure: %+v", parsed)
 	}
 	res0 := parsed.Runs[0].Results[0]
-	if res0.RuleID != "TD004" || res0.Level != "error" || res0.PartialFingerprints["tenantdiff/v1"] == "" {
+	if res0.RuleID != "TD005" || res0.Level != "error" || res0.PartialFingerprints["tenantdiff/v1"] == "" {
 		t.Fatalf("unexpected SARIF finding: %+v", res0)
 	}
 	for _, secret := range []string{"tok-a-mut", "tok-b-mut", "acme-original"} {

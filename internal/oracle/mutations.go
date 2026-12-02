@@ -219,11 +219,11 @@ func EvaluateMutation(in MutationEvalInput) Finding {
 			return base
 		}
 		if in.SAfter.StatusCode == 404 || in.SAfter.StatusCode == 410 {
-			return applyBaseline(compat, base, StatusConfirmed, RuleBFLAAction, BasisCausalWriteC4, "causal-delete-404", []string{"status_code"}, nil, 1, 0, false)
+			return applyBaseline(compat, base, StatusConfirmed, inferMutationRuleID(in), BasisCausalWriteC4, "causal-delete-404", []string{"status_code"}, nil, 1, 0, false)
 		}
 		if in.SAfter.StatusCode >= 200 && in.SAfter.StatusCode <= 299 {
 			if changed := DetectSoftDeleteTransition(in.SBefore.Leaves, in.SAfter.Leaves); len(changed) > 0 {
-				return applyBaseline(compat, base, StatusConfirmed, RuleBFLAAction, BasisCausalWriteC4, "causal-soft-delete-confirmed", changed, nil, len(changed), 0, false)
+				return applyBaseline(compat, base, StatusConfirmed, inferMutationRuleID(in), BasisCausalWriteC4, "causal-soft-delete-confirmed", changed, nil, len(changed), 0, false)
 			}
 			base.Status = StatusPass
 			base.Evidence.Reason = "silent-ignore-no-delete-effect"
@@ -241,11 +241,21 @@ func EvaluateMutation(in MutationEvalInput) Finding {
 	}
 	afterVal, ok := leafValueAtPath(in.SAfter.Leaves, in.TargetField)
 	if ok && in.TargetValue != "" && in.TargetValue != in.BeforeValue && afterVal == in.TargetValue {
-		return applyBaseline(compat, base, StatusConfirmed, RuleBFLAAction, BasisCausalWriteC4, "causal-write-confirmed", []string{in.TargetField}, nil, 1, 0, false)
+		return applyBaseline(compat, base, StatusConfirmed, inferMutationRuleID(in), BasisCausalWriteC4, "causal-write-confirmed", []string{in.TargetField}, nil, 1, 0, false)
 	}
 	base.Status = StatusPass
 	base.Evidence.Reason = "silent-ignore-no-state-change"
 	return base
+}
+
+func inferMutationRuleID(in MutationEvalInput) RuleID {
+	if in.ProbeActor == "anonymous" {
+		return RuleBOLAUnauth
+	}
+	if in.Group.IsAdminOnly || isCrossRoleSameTenant(in.Config, in.SourceActor, in.ProbeActor) {
+		return RuleBFLAAction
+	}
+	return RuleBOLAMutation
 }
 
 // DetectSoftDeleteTransition checks whether soft-delete markers transitioned from S_before to S_after.

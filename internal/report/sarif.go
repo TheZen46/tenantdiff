@@ -210,6 +210,7 @@ func buildSARIFRules() []sarifRule {
 		oracle.RuleBOLAPartialLeak,
 		oracle.RuleBOLAUnauth,
 		oracle.RuleBFLAAction,
+		oracle.RuleBOLAMutation,
 	}
 	rules := make([]sarifRule, 0, len(ids))
 	for _, id := range ids {
