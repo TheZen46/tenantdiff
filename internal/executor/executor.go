@@ -122,6 +122,7 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 			Credentials:         creds,
 			Client:              client,
 			SourceActor:         sourceActor,
+			BaseURLOverride:     opts.BaseURLOverride,
 			ProbeActors:         opts.ProbeActors,
 			HasTraceB:           hasTraceB,
 			AllowUnverifiedAuth: opts.AllowUnverifiedAuth,

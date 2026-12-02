@@ -735,3 +735,39 @@ canaries:
 		t.Fatalf("expected AUTH_BROKEN in IntegrityErrors, got %+v", res.IntegrityErrors)
 	}
 }
+
+func TestScenario13_BaseURLOverrideUsedInPreflightAndProbes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handlePreflightMe(w, r) {
+			return
+		}
+		if r.URL.Path == "/api/items/1" {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Header.Get("Authorization") == "Bearer secret-token-a" {
+				_, _ = io.WriteString(w, `{"id":1,"secret":"canary-override-1"}`)
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	cfg := makeExecConfig(t, "http://127.0.0.1:1", `
+canaries:
+  tenant_a: ["canary-override-1"]
+`)
+	res := Run(context.Background(), Options{
+		Config:          cfg,
+		Credentials:     staticCreds(),
+		BaseURLOverride: srv.URL,
+		SkipPreflight:   false,
+		TraceA: []trace.Record{
+			makeExecRecord(t, "tenant_a", "/api/items/1", `{"id":1,"secret":"canary-override-1"}`, 1),
+		},
+	})
+	if res.ExitCode != 0 || res.Balance.Pass != 1 {
+		t.Fatalf("expected exit 0 PASS honoring BaseURLOverride in preflight and probes, got %+v", res)
+	}
+}
