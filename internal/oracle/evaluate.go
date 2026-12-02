@@ -4,6 +4,7 @@
 package oracle
 
 import (
+	"bytes"
 	"fmt"
 	"sort"
 	"strings"
@@ -19,7 +20,17 @@ func EvaluateProbe(in ProbeEvalInput) Finding {
 
 	// Stage 0: Owner liveness check (P_A1 must be live 2xx informative JSON).
 	if in.A1.TransportError != "" || in.A1.StatusCode < 200 || in.A1.StatusCode > 299 ||
-		IsHTMLLoginWall(in.A1.ContentType, in.A1.RawBody) || len(in.A1.Leaves) == 0 {
+		IsHTMLLoginWall(in.A1.ContentType, in.A1.RawBody) {
+		base.Status = StatusInconclusive
+		base.Evidence.Reason = "a1-dead-or-empty"
+		return base
+	}
+	if len(in.A1.Leaves) == 0 {
+		if isStructurallyEmptyJSON(in.A1) {
+			base.Status = StatusSkippedEmpty
+			base.Evidence.Reason = "a1-empty-json"
+			return base
+		}
 		base.Status = StatusInconclusive
 		base.Evidence.Reason = "a1-dead-or-empty"
 		return base
@@ -254,6 +265,8 @@ func FinalizeRun(in FinalizeInput) RunResult {
 			bal.Inconclusive++
 		case StatusSkippedBudget:
 			bal.SkippedBudget++
+		case StatusSkippedEmpty:
+			bal.SkippedEmpty++
 		case StatusSkippedUnpaired:
 			bal.SkippedUnpaired++
 		case StatusSkippedPolicy:
@@ -472,6 +485,19 @@ func isJSONPayload(s ProbeSnapshot) bool {
 		return false
 	}
 	return len(s.Leaves) > 0 || s.HasCollection
+}
+
+// isStructurallyEmptyJSON reports whether a zero-leaf 2xx snapshot is valid empty JSON ([], {}, {"data":[]}).
+func isStructurallyEmptyJSON(s ProbeSnapshot) bool {
+	if (s.ContentType != "" && !trace.IsJSONContentType(s.ContentType)) || len(s.Leaves) > 0 {
+		return false
+	}
+	trimmed := bytes.TrimSpace(s.RawBody)
+	if len(trimmed) == 0 {
+		return false
+	}
+	leaves, err := trace.FlattenJSON(trimmed)
+	return err == nil && len(leaves) == 0
 }
 
 func detectTotalCountLeak(a1, probe ProbeSnapshot, bOwn *ProbeSnapshot) []string {

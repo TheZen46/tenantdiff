@@ -260,8 +260,8 @@ func RenderTerminal(w io.Writer, res oracle.RunResult, opts Options) error {
 			b.Evaluated, b.Confirmed, b.Suspected, b.Pass, b.Baselined),
 		fmt.Sprintf("  unverified: INCONCLUSIVE=%d SKIPPED_BUDGET=%d (unverified_ratio=%.1f%%)",
 			b.Inconclusive, b.SkippedBudget, b.UnverifiedRatio*100),
-		fmt.Sprintf("  excluded:   SKIPPED_UNPAIRED=%d SKIPPED_POLICY=%d",
-			b.SkippedUnpaired, b.SkippedPolicy),
+		fmt.Sprintf("  excluded:   SKIPPED_EMPTY=%d SKIPPED_UNPAIRED=%d SKIPPED_POLICY=%d",
+			b.SkippedEmpty, b.SkippedUnpaired, b.SkippedPolicy),
 	)
 
 	_, err := io.WriteString(w, strings.Join(lines, "\n")+"\n")

@@ -70,7 +70,7 @@ func sampleRunResult() oracle.RunResult {
 			Passed:        true,
 		},
 		Balance: oracle.CoverageBalance{
-			TotalUniqueRoutes: 7,
+			TotalUniqueRoutes: 8,
 			Evaluated:         4,
 			Confirmed:         1,
 			Suspected:         1,
@@ -78,6 +78,7 @@ func sampleRunResult() oracle.RunResult {
 			Baselined:         1,
 			Inconclusive:      1,
 			SkippedBudget:     0,
+			SkippedEmpty:      1,
 			SkippedUnpaired:   1,
 			SkippedPolicy:     1,
 			UnverifiedRatio:   0.2,
@@ -167,10 +168,10 @@ func TestRenderTerminal_ExecutiveSummaryAndClosedBalance(t *testing.T) {
 		"Baselined findings: 1",
 		"[INTEGRITY_ERROR] COVERAGE_DEGRADED",
 		"canary_audit: matched=1/1 passed=true",
-		"Coverage Balance (total=7, 100% accounted):",
+		"Coverage Balance (total=8, 100% accounted):",
 		"evaluated=4 (CONFIRMED=1 SUSPECTED=1 PASS=1 BASELINED=1)",
 		"unverified: INCONCLUSIVE=1 SKIPPED_BUDGET=0 (unverified_ratio=20.0%)",
-		"excluded:   SKIPPED_UNPAIRED=1 SKIPPED_POLICY=1",
+		"excluded:   SKIPPED_EMPTY=1 SKIPPED_UNPAIRED=1 SKIPPED_POLICY=1",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in terminal output:\n%s", want, out)
@@ -203,7 +204,7 @@ func TestRenderJSON_SchemaV1AndDeterminism(t *testing.T) {
 	if err := json.Unmarshal(b1.Bytes(), &doc); err != nil {
 		t.Fatalf("invalid JSON document: %v", err)
 	}
-	if doc.SchemaVersion != JSONSchemaVersion || doc.Result.ExitCode != 1 {
+	if doc.SchemaVersion != JSONSchemaVersion || doc.Result.ExitCode != 1 || doc.Result.Balance.SkippedEmpty != 1 {
 		t.Fatalf("unexpected JSON metadata: %+v", doc)
 	}
 	if len(doc.PoCs) != 2 || doc.PoCs["tdv1:11111111111111111111111111111111"] == "" {

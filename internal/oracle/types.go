@@ -19,6 +19,7 @@ const (
 	StatusBaselined       Status = "BASELINED"
 	StatusInconclusive    Status = "INCONCLUSIVE"
 	StatusSkippedBudget   Status = "SKIPPED_BUDGET"
+	StatusSkippedEmpty    Status = "SKIPPED_EMPTY"
 	StatusSkippedUnpaired Status = "SKIPPED_UNPAIRED"
 	StatusSkippedPolicy   Status = "SKIPPED_POLICY"
 )
@@ -121,6 +122,7 @@ type CoverageBalance struct {
 	Baselined         int     `json:"baselined"`
 	Inconclusive      int     `json:"inconclusive"`
 	SkippedBudget     int     `json:"skipped_budget"`
+	SkippedEmpty      int     `json:"skipped_empty"`
 	SkippedUnpaired   int     `json:"skipped_unpaired"`
 	SkippedPolicy     int     `json:"skipped_policy"`
 	UnverifiedRatio   float64 `json:"unverified_ratio"`

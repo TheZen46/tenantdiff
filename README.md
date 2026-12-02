@@ -136,7 +136,7 @@ Exit code precedence is strictly deterministic: **`exit 1 > exit 2 > exit 0`**.
 ### Closed 100% Coverage Equation
 
 ```text
-TotalUniqueRoutes = Evaluated + Inconclusive + SkippedBudget + SkippedUnpaired + SkippedPolicy
+TotalUniqueRoutes = Evaluated + Inconclusive + SkippedBudget + SkippedEmpty + SkippedUnpaired + SkippedPolicy
 Evaluated         = Pass + Confirmed + Suspected + Baselined
 unverified_ratio  = (Inconclusive + SkippedBudget) / (Evaluated + Inconclusive + SkippedBudget)
 ```
@@ -147,8 +147,9 @@ unverified_ratio  = (Inconclusive + SkippedBudget) / (Evaluated + Inconclusive +
 | **`SUSPECTED`** | Non-confirmed overlap (e.g., `C2` high-entropy prose downgraded, `lane3-no-canary`, weak overlap, or `total_count` metadata leak). Non-blocking warning (`warning` in SARIF). | Denominator (`Evaluated`) |
 | **`PASS`** | Live owner `2xx`, explicit `401`/`403`/`404`/`410`, redirect/HTML auth wall, soft error, `own-resource-collision`, or mutation silent-ignore / verified `R_B` control probe deny. | Denominator (`Evaluated`) |
 | **`BASELINED`** | Matches an exact field-sensitive `tdv1:` entry in `tenantdiff.baseline.json`. | Denominator (`Evaluated`) |
-| **`INCONCLUSIVE`** | `P_A1` dead/empty, timeout/`429`/`5xx`, `A1 != A2` full volatility, `AUTH_BROKEN`, or `R_B` Self-Mutation Control Probe failure (`403`/`419`/`400`/`422`). | **Numerator + Denominator** |
+| **`INCONCLUSIVE`** | `P_A1` dead (`404`/`410`/`5xx`/HTML wall/empty body), timeout/`429`/`5xx`, `A1 != A2` full volatility, `AUTH_BROKEN`, or `R_B` Self-Mutation Control Probe failure (`403`/`419`/`400`/`422`). | **Numerator + Denominator** |
 | **`SKIPPED_BUDGET`** | Budget timer (`--budget`, default `90s` `pr-gate` / `900s` `nightly-deep`) expired before probing. | **Numerator + Denominator** |
+| **`SKIPPED_EMPTY`** | Live `P_A1` `2xx` structurally empty JSON payload with zero data leaves (`[]`, `{}`, `{"data":[]}`). Does not inflate `unverified_ratio`, while `Evaluated == 0` still returns `exit 2`. | Excluded |
 | **`SKIPPED_UNPAIRED`** | Mutations disabled in read-only mode, `POST`, `202 Accepted` async, missing paired `GET` (or failed anti-filter-API query check), or `UNVERIFIABLE_MUTATION` (masked/write-only fields). | Excluded |
 | **`SKIPPED_POLICY`** | Declared `policy.shared_endpoints`, static/auth noise, truncated payload `> 256 KiB`, or non-JSON content. | Excluded |
 

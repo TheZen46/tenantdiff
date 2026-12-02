@@ -771,3 +771,86 @@ canaries:
 		t.Fatalf("expected exit 0 PASS honoring BaseURLOverride in preflight and probes, got %+v", res)
 	}
 }
+
+func TestScenario14_SkippedEmptyArrayDoesNotTriggerExit2(t *testing.T) {
+	var returnTeardown404 atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handlePreflightMe(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/user":
+			switch r.Header.Get("Authorization") {
+			case "Bearer secret-token-a":
+				_, _ = io.WriteString(w, `{"id":1,"login":"tenant_a"}`)
+			case "Bearer secret-token-b":
+				_, _ = io.WriteString(w, `{"id":2,"login":"tenant_b"}`)
+			default:
+				w.WriteHeader(http.StatusUnauthorized)
+			}
+		case "/api/v1/repos/org_alpha/vault-a":
+			if r.Header.Get("Authorization") == "Bearer secret-token-a" {
+				_, _ = io.WriteString(w, `{"id":101,"name":"vault-a","description":"canary-gitea-alpha-7731"}`)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/v1/repos/org_beta/vault-b":
+			if r.Header.Get("Authorization") == "Bearer secret-token-b" {
+				_, _ = io.WriteString(w, `{"id":202,"name":"vault-b","description":"globex-safe"}`)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/v1/orgs/org_alpha/hooks":
+			if returnTeardown404.Load() {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+				return
+			}
+			_, _ = io.WriteString(w, `[]`)
+		case "/api/v1/orgs/org_beta/hooks":
+			_, _ = io.WriteString(w, `[]`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := makeExecConfig(t, srv.URL, `
+canaries:
+  tenant_a: ["canary-gitea-alpha-7731"]
+`)
+	traceA := []trace.Record{
+		makeExecRecord(t, "tenant_a", "/api/v1/user", `{"id":1,"login":"tenant_a"}`, 1),
+		makeExecRecord(t, "tenant_a", "/api/v1/repos/org_alpha/vault-a", `{"id":101,"description":"canary-gitea-alpha-7731"}`, 2),
+		makeExecRecord(t, "tenant_a", "/api/v1/orgs/org_alpha/hooks", `[]`, 3),
+	}
+	traceB := []trace.Record{
+		makeExecRecord(t, "tenant_b", "/api/v1/user", `{"id":2,"login":"tenant_b"}`, 1),
+		makeExecRecord(t, "tenant_b", "/api/v1/repos/org_beta/vault-b", `{"id":202,"description":"globex-safe"}`, 2),
+		makeExecRecord(t, "tenant_b", "/api/v1/orgs/org_beta/hooks", `[]`, 3),
+	}
+
+	// Subcase A: 200 [] -> SKIPPED_EMPTY (does not inflate unverified_ratio -> exit 0).
+	resClean := Run(context.Background(), Options{
+		Config:      cfg,
+		Credentials: staticCreds(),
+		TraceA:      traceA,
+		TraceB:      traceB,
+	})
+	if resClean.ExitCode != 0 || resClean.Balance.SkippedEmpty != 1 || resClean.Balance.Inconclusive != 0 || resClean.Balance.UnverifiedRatio != 0 {
+		t.Fatalf("expected exit 0 with SkippedEmpty=1 and Inconclusive=0, got %+v", resClean.Balance)
+	}
+
+	// Subcase B: real 404 teardown on P_A1 -> INCONCLUSIVE (33.33% > 20% -> exit 2).
+	returnTeardown404.Store(true)
+	resTeardown := Run(context.Background(), Options{
+		Config:      cfg,
+		Credentials: staticCreds(),
+		TraceA:      traceA,
+		TraceB:      traceB,
+	})
+	if resTeardown.ExitCode != 2 || resTeardown.Balance.Inconclusive != 1 || resTeardown.Balance.SkippedEmpty != 0 {
+		t.Fatalf("expected exit 2 INCONCLUSIVE on 404 teardown, got exit=%d bal=%+v", resTeardown.ExitCode, resTeardown.Balance)
+	}
+}

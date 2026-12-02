@@ -183,3 +183,123 @@ actors:
 		t.Fatalf("expected exit 1 with Degraded=true overriding exit 2 errors, got %+v", rPrec)
 	}
 }
+
+func mustOracleConfig(t *testing.T, body string) *config.Config {
+	t.Helper()
+	cfg, err := config.ParseConfig([]byte(body))
+	if err != nil {
+		t.Fatalf("ParseConfig failed: %v", err)
+	}
+	return cfg
+}
+
+func TestEvaluateProbe_SkippedEmptyVsInconclusiveTeardown(t *testing.T) {
+	cfg := mustOracleConfig(t, `
+schema_version: 1
+target: { base_url: http://127.0.0.1:8080 }
+actors:
+  tenant_a: { tenant: acme, verify_url: /me, auth: { env: { Authorization: { var: A } } } }
+  tenant_b: { tenant: globex, verify_url: /me, auth: { env: { Authorization: { var: B } } } }
+canaries:
+  tenant_a: ["canary-alpha"]
+`)
+	grp := align.AlignedGroup{Method: "GET", RouteTemplate: "/api/v1/orgs/{org}/hooks", Lane: align.LaneTwinMatched}
+	vec := align.ProbeVector{Method: "GET", EscapedPath: "/api/v1/orgs/org_alpha/hooks", ProbeActor: "tenant_b"}
+
+	for _, body := range []string{`[]`, `{}`, `{"data":[]}`} {
+		f := EvaluateProbe(ProbeEvalInput{
+			Group:       grp,
+			SourceActor: "tenant_a",
+			ProbeActor:  "tenant_b",
+			Vector:      vec,
+			A1: ProbeSnapshot{
+				StatusCode:  200,
+				ContentType: "application/json",
+				RawBody:     []byte(body),
+			},
+			Config: cfg,
+		})
+		if f.Status != StatusSkippedEmpty || f.Evidence.Reason != "a1-empty-json" {
+			t.Fatalf("body %s: expected SKIPPED_EMPTY (a1-empty-json), got %s (%s)", body, f.Status, f.Evidence.Reason)
+		}
+	}
+
+	badSnapshots := []ProbeSnapshot{
+		{StatusCode: 404, ContentType: "application/json", RawBody: []byte(`{}`)},
+		{StatusCode: 410, ContentType: "application/json", RawBody: []byte(`[]`)},
+		{StatusCode: 500, ContentType: "application/json", RawBody: []byte(`{}`)},
+		{StatusCode: 200, ContentType: "application/json", RawBody: []byte("")},
+		{StatusCode: 200, ContentType: "text/html", RawBody: []byte(`<html><form><input type="password"/></form></html>`)},
+		{TransportError: "dial tcp refused"},
+	}
+	for i, snap := range badSnapshots {
+		f := EvaluateProbe(ProbeEvalInput{
+			Group:       grp,
+			SourceActor: "tenant_a",
+			ProbeActor:  "tenant_b",
+			Vector:      vec,
+			A1:          snap,
+			Config:      cfg,
+		})
+		if f.Status != StatusInconclusive || f.Evidence.Reason != "a1-dead-or-empty" {
+			t.Fatalf("bad case #%d: expected INCONCLUSIVE (a1-dead-or-empty), got %s (%s)", i, f.Status, f.Evidence.Reason)
+		}
+	}
+}
+
+func TestFinalizeRun_SkippedEmptyBalanceAndZeroEvalGuard(t *testing.T) {
+	cfg := mustOracleConfig(t, `
+schema_version: 1
+target: { base_url: http://127.0.0.1:8080 }
+actors:
+  tenant_a: { tenant: acme, verify_url: /me, auth: { env: { Authorization: { var: A } } } }
+  tenant_b: { tenant: globex, verify_url: /me, auth: { env: { Authorization: { var: B } } } }
+canaries:
+  tenant_a: ["canary-alpha"]
+`)
+	matched := map[string]struct{}{CanaryLogicalName("tenant_a", 0, cfg.Canaries["tenant_a"][0]): {}}
+
+	// 2 PASS + 1 SKIPPED_EMPTY -> unverified_ratio=0%, exit 0, TotalUniqueRoutes=3.
+	rPass := FinalizeRun(FinalizeInput{
+		Config:          cfg,
+		HasTraceB:       true,
+		MatchedCanaries: matched,
+		Findings: []Finding{
+			{Status: StatusPass},
+			{Status: StatusPass},
+			{Status: StatusSkippedEmpty},
+		},
+	})
+	if rPass.ExitCode != 0 || rPass.Balance.SkippedEmpty != 1 || rPass.Balance.UnverifiedRatio != 0 || rPass.Balance.TotalUniqueRoutes != 3 {
+		t.Fatalf("expected exit 0 with SkippedEmpty=1 and UnverifiedRatio=0, got %+v", rPass)
+	}
+
+	// Contrast with 2 PASS + 1 INCONCLUSIVE -> unverified_ratio=33.33% -> exit 2.
+	rInc := FinalizeRun(FinalizeInput{
+		Config:          cfg,
+		HasTraceB:       true,
+		MatchedCanaries: matched,
+		Findings: []Finding{
+			{Status: StatusPass},
+			{Status: StatusPass},
+			{Status: StatusInconclusive},
+		},
+	})
+	if rInc.ExitCode != 2 || rInc.Balance.Inconclusive != 1 || rInc.Balance.UnverifiedRatio <= 0.30 {
+		t.Fatalf("expected exit 2 UNVERIFIED_RATIO_EXCEEDED for INCONCLUSIVE, got %+v", rInc)
+	}
+
+	// If ALL routes are SKIPPED_EMPTY (E_eval == 0), still exit 2 ZERO_EVALUATED_ENDPOINTS.
+	rZero := FinalizeRun(FinalizeInput{
+		Config:          cfg,
+		HasTraceB:       true,
+		MatchedCanaries: matched,
+		Findings: []Finding{
+			{Status: StatusSkippedEmpty},
+			{Status: StatusSkippedEmpty},
+		},
+	})
+	if rZero.ExitCode != 2 || len(rZero.IntegrityErrors) == 0 || rZero.IntegrityErrors[0].Code != "ZERO_EVALUATED_ENDPOINTS" {
+		t.Fatalf("expected exit 2 ZERO_EVALUATED_ENDPOINTS when E_eval==0, got %+v", rZero)
+	}
+}
