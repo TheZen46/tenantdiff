@@ -179,28 +179,28 @@ unverified_ratio  = (Inconclusive + SkippedBudget) / (Evaluated + Inconclusive +
 
 ---
 
-## Benchmarks (Tier-1 Real-App Corpus on `v0.1.0-rc.2`)
+## Benchmarks (Tier-1 Real-App Corpus on `v0.1.0`)
 
-External reproducible black-box harnesses live in [`TheZen46/tenantdiff-benchmarks`](https://github.com/TheZen46/tenantdiff-benchmarks) (`ADR-005`) so AGPL/BSL containers remain isolated. All measurements below come verbatim from GitHub Actions (`ubuntu-latest`, 100% green across all 3 jobs) run [46971078077](https://github.com/TheZen46/tenantdiff-benchmarks/actions/runs/46971078077) against release tag [`v0.1.0-rc.2`](https://github.com/TheZen46/tenantdiff/releases/tag/v0.1.0-rc.2):
+External reproducible black-box harnesses live in [`TheZen46/tenantdiff-benchmarks`](https://github.com/TheZen46/tenantdiff-benchmarks) (`ADR-005`) so AGPL/BSL containers remain isolated. All measurements below come verbatim from GitHub Actions (`ubuntu-latest`, 100% green across all 3 jobs) run [46974032687](https://github.com/TheZen46/tenantdiff-benchmarks/actions/runs/46974032687) against release tag [`v0.1.0`](https://github.com/TheZen46/tenantdiff/releases/tag/v0.1.0):
 
 ### Unmodified Historical CVE (`Grafana OSS`) & Clean Negatives (`Grafana`, `Directus`)
 
 | Target | Class / Scenario | Routes | Observed Outcome | FPR (`CONFIRMED`) | `unverified_ratio` | CLI Latency |
 | :--- | :--- | :---: | :--- | :---: | :---: | :---: |
-| **Grafana OSS** (`8.3.4` vuln) | **Historical CVE:** `CVE-2022-21713` (`GET /api/teams/{id}`) | `22` | `exit 1` (`CONFIRMED=1` `TD001`, `PASS=16`, `SKIPPED_EMPTY=3`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `196 ms` |
-| **Grafana OSS** (`8.3.5` fixed) | Clean Negative (patched Teams + UUID folders/dashboards/lists/empty endpoints) | `22` | `exit 0` (`CONFIRMED=0`, `SUSPECTED=0`, `PASS=17`, `SKIPPED_EMPTY=3`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `198 ms` |
-| **Directus** (`10.13.1`, `sqlite3`) | Clean Negative (RBAC-scoped collections, queries, `/users/me`, `archived_notes`, `/presets`) | `22` | `exit 0` (`CONFIRMED=0`, `SUSPECTED=0`, `PASS=17`, `SKIPPED_EMPTY=2`, `SKIPPED_UNPAIRED=1`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `423 ms` |
-| **Directus** (`10.13.1`, `sqlite3`) | Controlled Read-Only RBAC/policy misconfiguration (`?fields=*` on `invoices`) | `22` | `exit 1` (`CONFIRMED=4` incl. `TD001`, `PASS=13`, `SKIPPED_EMPTY=2`, `SKIPPED_UNPAIRED=1`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `380 ms` |
-| **Directus** (`10.13.1`, `sqlite3`) | Controlled `--allow-mutations` RBAC/policy misconfiguration (`GET`-paired `PATCH` on `invoices`) | `22` | `exit 1` (`CONFIRMED=5` incl. `TD005` `C4_CAUSAL_WRITE`, `PASS=13`, `SKIPPED_EMPTY=2`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `417 ms` |
+| **Grafana OSS** (`8.3.4` vuln) | **Historical CVE:** `CVE-2022-21713` (`GET /api/teams/{id}`) | `22` | `exit 1` (`CONFIRMED=1` `TD001`, `PASS=16`, `SKIPPED_EMPTY=3`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `232 ms` |
+| **Grafana OSS** (`8.3.5` fixed) | Clean Negative (patched Teams + UUID folders/dashboards/lists/empty endpoints) | `22` | `exit 0` (`CONFIRMED=0`, `SUSPECTED=0`, `PASS=17`, `SKIPPED_EMPTY=3`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `229 ms` |
+| **Directus** (`10.13.1`, `sqlite3`) | Clean Negative (RBAC-scoped collections, queries, `/users/me`, `archived_notes`, `/presets`) | `22` | `exit 0` (`CONFIRMED=0`, `SUSPECTED=0`, `PASS=17`, `SKIPPED_EMPTY=2`, `SKIPPED_UNPAIRED=1`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `306 ms` |
+| **Directus** (`10.13.1`, `sqlite3`) | Controlled Read-Only RBAC/policy misconfiguration (`?fields=*` on `invoices`) | `22` | `exit 1` (`CONFIRMED=4` incl. `TD001`, `PASS=13`, `SKIPPED_EMPTY=2`, `SKIPPED_UNPAIRED=1`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `274 ms` |
+| **Directus** (`10.13.1`, `sqlite3`) | Controlled `--allow-mutations` RBAC/policy misconfiguration (`GET`-paired `PATCH` on `invoices`) | `22` | `exit 1` (`CONFIRMED=5` incl. `TD005` `C4_CAUSAL_WRITE`, `PASS=13`, `SKIPPED_EMPTY=2`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `297 ms` |
 
 ### Gitea `1.25.4` (Holdout Initial Cold Run on `rc.1` -> Post-Fix Validation)
 
 | Target | Class / Scenario | Routes | Observed Outcome | FPR (`CONFIRMED`) | `unverified_ratio` | CLI Latency |
 | :--- | :--- | :---: | :--- | :---: | :---: | :---: |
-| **Gitea** (`1.25.4`, post-fix) | Clean Negative (private orgs/repos/labels, user/orgs/emails, empty hooks/issues/milestones) | `17` | `exit 0` (`CONFIRMED=0`, `SUSPECTED=0`, `PASS=11`, `SKIPPED_EMPTY=3`, `SKIPPED_UNPAIRED=1`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `269 ms` |
-| **Gitea** (`1.25.4`, post-fix) | Controlled `P1` RBAC/policy misconfiguration (collaborator `read` grant -> Read IDOR) | `17` | `exit 1` (`CONFIRMED=6` incl. `TD001`, `PASS=5`, `SKIPPED_EMPTY=3`, `SKIPPED_UNPAIRED=1`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `291 ms` |
-| **Gitea** (`1.25.4`, post-fix) | Controlled `P2` RBAC/policy misconfiguration (`write` grant + `--allow-mutations` `PATCH` label) | `17` | `exit 1` (`CONFIRMED=7` incl. `TD005` `C4_CAUSAL_WRITE`, `PASS=5`, `SKIPPED_EMPTY=3`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `339 ms` |
-| **Gitea** (`1.25.4`, post-fix) | Controlled `P3` RBAC/policy misconfiguration (`Owners` team `admin_only` exposure -> BFLA) | `17` | `exit 1` (`CONFIRMED=8` incl. `TD004` `C3_ADMIN_ONLY`, `PASS=3`, `SKIPPED_EMPTY=3`, `SKIPPED_UNPAIRED=1`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `306 ms` |
+| **Gitea** (`1.25.4`, post-fix) | Clean Negative (private orgs/repos/labels, user/orgs/emails, empty hooks/issues/milestones) | `17` | `exit 0` (`CONFIRMED=0`, `SUSPECTED=0`, `PASS=11`, `SKIPPED_EMPTY=3`, `SKIPPED_UNPAIRED=1`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `230 ms` |
+| **Gitea** (`1.25.4`, post-fix) | Controlled `P1` RBAC/policy misconfiguration (collaborator `read` grant -> Read IDOR) | `17` | `exit 1` (`CONFIRMED=6` incl. `TD001`, `PASS=5`, `SKIPPED_EMPTY=3`, `SKIPPED_UNPAIRED=1`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `269 ms` |
+| **Gitea** (`1.25.4`, post-fix) | Controlled `P2` RBAC/policy misconfiguration (`write` grant + `--allow-mutations` `PATCH` label) | `17` | `exit 1` (`CONFIRMED=7` incl. `TD005` `C4_CAUSAL_WRITE`, `PASS=5`, `SKIPPED_EMPTY=3`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `318 ms` |
+| **Gitea** (`1.25.4`, post-fix) | Controlled `P3` RBAC/policy misconfiguration (`Owners` team `admin_only` exposure -> BFLA) | `17` | `exit 1` (`CONFIRMED=8` incl. `TD004` `C3_ADMIN_ONLY`, `PASS=3`, `SKIPPED_EMPTY=3`, `SKIPPED_UNPAIRED=1`, `SKIPPED_POLICY=2`) | `0%` | `0.00%` | `275 ms` |
 
 > **Methodology & Holdout Disclosure:** Only **Grafana `8.3.4` (`CVE-2022-21713`)** is an unmodified historical CVE. All **Directus `10.13.1`** and **Gitea `1.25.4`** positive scenarios (`P1`–`P3`) are **controlled RBAC/policy misconfigurations** applied via official application APIs on unmodified container images (never source-code patches). Under Phase D anti-leakage rules, `Gitea 1.25.4` was first executed cold (strict blind) on frozen [`v0.1.0-rc.1`](https://github.com/TheZen46/tenantdiff/releases/tag/v0.1.0-rc.1) (run [46966715160](https://github.com/TheZen46/tenantdiff-benchmarks/actions/runs/46966715160)), yielding **`0%` `CONFIRMED` FPR** and revealing `INCONCLUSIVE` on unseeded `200 []` `/hooks`. After implementing the generic [`SKIPPED_EMPTY`](docs/design/03-detection-oracle.md#32-tabella-di-verit%C3%A0-completa-degli-stati) classification (no Gitea-specific rules), Gitea `1.25.4` was validated against the expanded `17`-route suite and controlled RBAC/policy misconfigurations as a **post-fix (no longer blind)** validation.
 
