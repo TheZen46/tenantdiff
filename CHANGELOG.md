@@ -4,6 +4,13 @@ All notable changes to `tenantdiff` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-rc.2] - 2026-12-02
+
+**Status:** Release candidate published (`v0.1.0-rc.2`, commit `780d4e8`). All 3 Tier-1 + Gitea benchmark jobs passed 100% green in [`TheZen46/tenantdiff-benchmarks` Run 46971078077](https://github.com/TheZen46/tenantdiff-benchmarks/actions/runs/46971078077) with **`0%` FPR (`CONFIRMED=0`, `SUSPECTED=0`, `INCONCLUSIVE=0`, `unverified_ratio=0.00%`)** across `Grafana 8.3.5` (`22` routes), `Directus 10.13.1` (`22` routes), and `Gitea 1.25.4` (`17` routes), plus `100%` detection on `CVE-2022-21713` and all controlled read/write/BFLA regressions.
+
+### Fixed
+- **`internal/oracle` & `internal/report`:** Separated valid `2xx` structurally empty JSON responses (`[]`, `{}`, `{"data":[]}`) from real teardown/error failures (`404`/`410`/`5xx`/HTML wall/empty body) by introducing canonical `SKIPPED_EMPTY` (`a1-empty-json`). `SKIPPED_EMPTY` is reported explicitly in Terminal/JSON coverage balance without inflating `unverified_ratio`, while preserving `E_eval == 0 -> exit 2`.
+
 ## [0.1.0-rc.1] - 2026-12-02
 
 **Status:** Feature-frozen `v0.1` pre-release published (`b530b29`). Real-app Tier-1 & Cold Holdout Blind benchmark results recorded against `v0.1.0-rc.1` in `TheZen46/tenantdiff-benchmarks` ([Run 46966715160](https://github.com/TheZen46/tenantdiff-benchmarks/actions/runs/46966715160)): `0%` `CONFIRMED` FPR across Grafana `8.3.5`, Directus `10.13.1`, and Gitea `1.25.4`; `CVE-2022-21713` (`TD001`, `80 ms`) + Directus controlled Read-Only (`TD001`, `40 ms`) and GET-paired `PATCH` (`TD004`, `60 ms`) confirmed; Gitea cold run also hit `1` `INCONCLUSIVE` (`a1-dead-or-empty` on empty `[]` `/hooks`, `33.33%` -> `exit 2`).
