@@ -116,9 +116,13 @@ func RenderSARIF(w io.Writer, res oracle.RunResult, opts Options) error {
 	uri := normalizeSARIFURI(opts.ConfigPath)
 
 	cards := collectPriorityFindings(res.Findings)
+	confirmedOnly := strings.EqualFold(strings.TrimSpace(opts.SARIFMinSeverity), "confirmed")
 	results := make([]sarifResult, 0, len(cards))
 	for _, c := range cards {
 		f := c.finding
+		if confirmedOnly && f.Status != oracle.StatusConfirmed {
+			continue
+		}
 		ruleID := f.RuleID
 		if ruleID == "" {
 			ruleID = oracle.RuleBOLARead
@@ -211,6 +215,7 @@ func buildSARIFRules() []sarifRule {
 		oracle.RuleBOLAUnauth,
 		oracle.RuleBFLAAction,
 		oracle.RuleBOLAMutation,
+		oracle.RuleBOLAFKInjection,
 	}
 	rules := make([]sarifRule, 0, len(ids))
 	for _, id := range ids {

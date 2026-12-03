@@ -318,6 +318,60 @@ func TestCircuitBreaker_RaceVerifyAndTrip(t *testing.T) {
 	}
 }
 
+func TestRunPreflight_ExtractsIdentityIDs(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Header.Get("Authorization") {
+		case "Bearer tok-a":
+			_, _ = io.WriteString(w, `{"data":{"id":"11111111-1111-4111-8111-111111111111","email":"a@acme.test"}}`)
+		case "Bearer tok-b":
+			_, _ = io.WriteString(w, `{"id":202,"email":"b@globex.test"}`)
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer srv.Close()
+
+	yamlCfg := `
+schema_version: 1
+target: { base_url: "` + srv.URL + `" }
+actors:
+  tenant_a:
+    tenant: acme
+    verify_url: /users/me
+    auth: { env: { Authorization: { var: TOK_A, prefix: "Bearer " } } }
+  tenant_b:
+    tenant: globex
+    verify_url: /users/me
+    auth: { env: { Authorization: { var: TOK_B, prefix: "Bearer " } } }
+canaries:
+  tenant_a: ["canary-acme-99"]
+`
+	cfg, err := config.ParseConfig([]byte(yamlCfg))
+	if err != nil {
+		t.Fatalf("ParseConfig failed: %v", err)
+	}
+	creds := map[string]*Credentials{
+		"tenant_a": {ActorID: "tenant_a", Headers: map[string]string{"Authorization": "Bearer tok-a"}},
+		"tenant_b": {ActorID: "tenant_b", Headers: map[string]string{"Authorization": "Bearer tok-b"}},
+	}
+	rep, err := RunPreflight(context.Background(), PreflightOptions{
+		Config:      cfg,
+		Credentials: creds,
+		SourceActor: "tenant_a",
+		HasTraceB:   true,
+	})
+	if err != nil {
+		t.Fatalf("RunPreflight failed: %v", err)
+	}
+	if rep.IdentityIDs["tenant_a"] != "11111111-1111-4111-8111-111111111111" {
+		t.Fatalf("expected UUID data.id for tenant_a, got %q", rep.IdentityIDs["tenant_a"])
+	}
+	if rep.IdentityIDs["tenant_b"] != "202" {
+		t.Fatalf("expected numeric id 202 for tenant_b, got %q", rep.IdentityIDs["tenant_b"])
+	}
+}
+
 func mustQuote(t *testing.T, s string) string {
 	t.Helper()
 	var b bytes.Buffer

@@ -44,6 +44,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runRecord(ctx, args[1:], stderr)
 	case "import-har":
 		return runImportHAR(args[1:], stdout, stderr)
+	case "baseline":
+		return runBaseline(args[1:], stdout, stderr)
 	case "check":
 		return runCheck(ctx, args[1:], stdout, stderr)
 	case "version":
@@ -64,6 +66,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  record      Start passive localhost HTTP proxy to record trace.jsonl")
 	fmt.Fprintln(w, "  import-har  Convert a HAR 1.2 archive into a redacted trace.jsonl file")
 	fmt.Fprintln(w, "  check       Run differential multi-tenant authorization check")
+	fmt.Fprintln(w, "  baseline    Manage tenantdiff.baseline.json (init, verify, prune)")
 	fmt.Fprintln(w, "  version     Print version and build metadata")
 }
 
@@ -157,11 +160,11 @@ func runRecord(ctx context.Context, args []string, stderr io.Writer) int {
 func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var cfgPath, traceAPath, traceBPath, profile, baselinePath, format, outPath, baseURL string
+	var cfgPath, traceAPath, traceBPath, profile, baselinePath, format, outPath, baseURL, sarifMinSeverity string
 	var maxInconclusive float64
 	var allowUnverifiedAuth, allowMutations, strictSecretsFlag, insecureTLS bool
 	var workers int
-	var budget time.Duration
+	var budget, asyncWait time.Duration
 
 	fs.StringVar(&cfgPath, "config", "", "Path to tenantdiff.yaml (required)")
 	fs.StringVar(&traceAPath, "trace-a", "", "Path to source actor trace.jsonl (required)")
@@ -169,10 +172,12 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	fs.StringVar(&profile, "profile", "pr-gate", "Execution profile: pr-gate or nightly-deep")
 	fs.StringVar(&baselinePath, "baseline", "", "Optional baseline JSON path (defaults to policy.baseline)")
 	fs.StringVar(&format, "format", "terminal", "Output format: terminal, json, or sarif")
+	fs.StringVar(&sarifMinSeverity, "sarif-min-severity", "confirmed", "Minimum SARIF severity level: confirmed or suspected")
 	fs.StringVar(&outPath, "out", "", "Optional file path for rendered report")
 	fs.Float64Var(&maxInconclusive, "max-inconclusive", -1, "Override policy.max_inconclusive_ratio [0.0..1.0]")
 	fs.BoolVar(&allowUnverifiedAuth, "allow-unverified-auth", false, "Allow missing verify_url when Trace_B is absent")
-	fs.BoolVar(&allowMutations, "allow-mutations", false, "Enable experimental GET-paired PUT/PATCH/DELETE mutation probes")
+	fs.BoolVar(&allowMutations, "allow-mutations", false, "Enable experimental GET-paired PUT/PATCH/DELETE/POST-sub-action mutation probes")
+	fs.DurationVar(&asyncWait, "async-wait", 2*time.Second, "Bounded async wait window for 202 Accepted mutations (e.g. 2s)")
 	fs.StringVar(&baseURL, "base-url", "", "Override target.base_url at runtime")
 	fs.IntVar(&workers, "workers", 0, "Override concurrent worker count (0 uses profile default)")
 	fs.DurationVar(&budget, "budget", 0, "Override run timeout budget (0 uses profile default)")
@@ -201,12 +206,16 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		fmt.Fprintf(stderr, "error: invalid --format %q (must be terminal, json, or sarif)\n", format)
 		return 2
 	}
+	if sarifMinSeverity != "confirmed" && sarifMinSeverity != "suspected" {
+		fmt.Fprintf(stderr, "error: invalid --sarif-min-severity %q (must be confirmed or suspected)\n", sarifMinSeverity)
+		return 2
+	}
 	if maxIncSet && (maxInconclusive < 0 || maxInconclusive > 1) {
 		fmt.Fprintf(stderr, "error: --max-inconclusive must be between 0.0 and 1.0, got %g\n", maxInconclusive)
 		return 2
 	}
-	if workers < 0 || budget < 0 {
-		fmt.Fprintln(stderr, "error: --workers and --budget must be >= 0")
+	if workers < 0 || budget < 0 || asyncWait < 0 {
+		fmt.Fprintln(stderr, "error: --workers, --budget, and --async-wait must be >= 0")
 		return 2
 	}
 
@@ -306,6 +315,7 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		Profile:             profile,
 		Workers:             workers,
 		Budget:              budget,
+		AsyncWait:           asyncWait,
 		AllowUnverifiedAuth: allowUnverifiedAuth,
 		AllowMutations:      allowMutations,
 		InsecureTLS:         insecureTLS,
@@ -321,12 +331,13 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		mode = "experimental-mutations"
 	}
 	repOpts := report.Options{
-		Profile:     profile,
-		Mode:        mode,
-		ToolVersion: Version,
-		BaseURL:     effectiveBaseURL,
-		ConfigPath:  cfgPath,
-		Config:      cfg,
+		Profile:          profile,
+		Mode:             mode,
+		ToolVersion:      Version,
+		BaseURL:          effectiveBaseURL,
+		ConfigPath:       cfgPath,
+		SARIFMinSeverity: sarifMinSeverity,
+		Config:           cfg,
 	}
 
 	var rendered bytes.Buffer

@@ -222,6 +222,7 @@ func (c *Config) ValidateStatic() error {
 	errs = append(errs, c.validateTenantContext()...)
 	errs = append(errs, c.validateCanaries()...)
 	errs = append(errs, c.validatePolicy()...)
+	errs = append(errs, c.validateMutations()...)
 
 	if len(errs) > 0 {
 		return errs
@@ -559,6 +560,20 @@ func (c *Config) validatePolicy() ValidationErrors {
 				Code:    ErrCodeSchemaInvalid,
 				Field:   fmt.Sprintf("policy.admin_only[%d]", i),
 				Message: "entry cannot be empty",
+			})
+		}
+	}
+	return errs
+}
+
+func (c *Config) validateMutations() ValidationErrors {
+	var errs ValidationErrors
+	for i, fk := range c.Mutations.FKFields {
+		if strings.TrimSpace(fk) == "" {
+			errs = append(errs, ValidationError{
+				Code:    ErrCodeSchemaInvalid,
+				Field:   fmt.Sprintf("mutations.fk_fields[%d]", i),
+				Message: "FK field name cannot be empty",
 			})
 		}
 	}

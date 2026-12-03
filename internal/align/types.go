@@ -54,6 +54,7 @@ type MutationPair struct {
 	Mutation       trace.Record
 	ReadBack       *trace.Record
 	Paired         bool
+	IsSubAction    bool
 	UnpairedReason string
 }
 

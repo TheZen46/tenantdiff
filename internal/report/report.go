@@ -26,13 +26,14 @@ var validEnvNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // Options controls terminal, JSON, and SARIF report rendering.
 type Options struct {
-	Profile     string
-	Mode        string
-	ToolVersion string
-	BaseURL     string
-	ConfigPath  string
-	Config      *config.Config
-	CIMode      *bool
+	Profile          string
+	Mode             string
+	ToolVersion      string
+	BaseURL          string
+	ConfigPath       string
+	SARIFMinSeverity string
+	Config           *config.Config
+	CIMode           *bool
 }
 
 // JSONDocument wraps oracle.RunResult in the versioned v1.0 JSON report envelope.
@@ -75,6 +76,8 @@ func RuleMeta(id oracle.RuleID) (string, string) {
 		return "BFLA_ACTION", "CWE-863"
 	case oracle.RuleBOLAMutation:
 		return "BOLA_MUTATION", "CWE-639"
+	case oracle.RuleBOLAFKInjection:
+		return "BOLA_FK_INJECTION", "CWE-639"
 	default:
 		return "UNKNOWN", ""
 	}
@@ -184,10 +187,20 @@ func BuildSanitizedCurlPoC(f oracle.Finding, baseURL string, cfg *config.Config)
 
 	if method == "PUT" || method == "PATCH" {
 		field := "field"
-		if len(f.Evidence.LeakedFields) > 0 && isSafeHeaderToken(f.Evidence.LeakedFields[0]) {
-			field = f.Evidence.LeakedFields[0]
+		if len(f.Evidence.LeakedFields) > 0 {
+			candidate := strings.TrimPrefix(f.Evidence.LeakedFields[0], "$.")
+			if idx := strings.LastIndexByte(candidate, '.'); idx >= 0 {
+				candidate = candidate[idx+1:]
+			}
+			if isSafeHeaderToken(candidate) {
+				field = candidate
+			}
 		}
-		parts = append(parts, "-H", singleQuotePOSIX("Content-Type: application/json"), "-d", singleQuotePOSIX(fmt.Sprintf(`{"%s":"<write_canary>"}`, field)))
+		placeholder := "<write_canary>"
+		if f.RuleID == oracle.RuleBOLAFKInjection {
+			placeholder = "<source_actor_fk_id>"
+		}
+		parts = append(parts, "-H", singleQuotePOSIX("Content-Type: application/json"), "-d", singleQuotePOSIX(fmt.Sprintf(`{"%s":"%s"}`, field, placeholder)))
 	}
 	parts = append(parts, singleQuotePOSIX(targetURL))
 	cmd := strings.Join(parts, " ")

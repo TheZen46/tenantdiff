@@ -104,6 +104,7 @@ Un singolo file dichiarativo per repository (<40 righe concettuali), validato fa
 | **`policy.admin_only`** | `list<string>` | No | `[]` | Rotte dichiarate esplicitamente riservate a ruoli admin (abilita promozione BFLA `C3`). |
 | **`policy.baseline`** | `string` (path) | No | `tenantdiff.baseline.json` | Percorso file baseline; se assente è trattato come baseline vuota. |
 | **`policy.max_inconclusive_ratio`** | `float` (`0.0..1.0`) | No | **`0.20`** | Soglia massima di `unverified_ratio` oltre la quale scatta `exit 2`. |
+| **`mutations.fk_fields`** | `list<string>` | No | `[]` | *(v0.2.0)* Nomi di campi FK/owner aggiuntivi oltre al set predefinito (`user`, `user_id`, `owner`, `owner_id`, `org_id`, `organization_id`, `tenant_id`, `project_id`, `account_id`) per `TD006`. Elementi vuoti rifiutati con `exit 2`. |
 
 ### 3.2 Matrice Validazione Input Oracolo & Fix Canary Audit (Gate 2 & Gate 3)
 
@@ -137,11 +138,11 @@ L'acquisizione pre-run viene invocata **una sola volta** per ciascun `actor_slot
 
 ## 5. Specifica Formale `tenantdiff.baseline.json` (Schema v1.0)
 
-File JSON deterministico (chiavi ed `entries` ordinati lessicograficamente) gestito in v0.1 tramite lettura in `check` e aggiunta minimale (`tenantdiff baseline add`). *Taglio Fase 4:* `baseline prune`, `stale` detection e `expires_at` (`BASELINE_EXPIRED`) sono spostati a v0.2+.
+File JSON deterministico (chiavi ed `entries` ordinati lessicograficamente) gestito tramite lettura in `tenantdiff check` e comandi CLI `tenantdiff baseline init`, `tenantdiff baseline verify` (rileva entry stale con `exit 1`) e `tenantdiff baseline prune` (rimuove le entry stale mantenendo intatte le soppressioni attive). `expires_at` resta deferito oltre `v0.2.0`.
 
 ### 5.1 Fingerprint Deterministico `tdv1:<32 hex>` (Distinto dal `partialFingerprints` SARIF)
 - **Fingerprint Baseline (`tdv1:<32 hex>`, field-sensitive):** calcolato con `SHA-256` su 7 componenti separati da `\x00`:
-  1. `rule_id` (`TD001`..`TD005`)
+  1. `rule_id` (`TD001`..`TD006`)
   2. `method` (uppercase)
   3. `route_template` (forma normalizzata, indipendente dal singolo ID)
   4. `source_actor`
@@ -175,13 +176,14 @@ File JSON deterministico (chiavi ed `entries` ordinati lessicograficamente) gest
    - `unverified_ratio = (INCONCLUSIVE + SKIPPED_BUDGET) / (E_eval + INCONCLUSIVE + SKIPPED_BUDGET)`.
 
 ### 6.2 JSON Report (`v1.0`) e SARIF `2.1.0`
-- **Catalogo Regole (`TD001`–`TD005`):**
+- **Catalogo Regole (`TD001`–`TD006`):**
   - `TD001` (`BOLA_READ`, CWE-639)
   - `TD002` (`BOLA_PARTIAL_LEAK`, CWE-200)
   - `TD003` (`BOLA_UNAUTH`, CWE-862)
   - `TD004` (`BFLA_ACTION`, CWE-863)
   - `TD005` (`BOLA_MUTATION`, CWE-639)
-- **Mappatura SARIF 2.1.0 (generata via stdlib `encoding/json`):** `CONFIRMED` -> `level: "error"`; `SUSPECTED` -> `level: "warning"`; `BASELINED`, `PASS`, `INCONCLUSIVE` e `SKIPPED_*` **non** vengono emessi in `results` in v0.1 (`suppressions` opzionali rimandate a v0.2+; errori `exit 2` vanno in `toolExecutionNotifications`).
+  - `TD006` (`BOLA_FK_INJECTION`, CWE-639, *v0.2.0*)
+- **Mappatura SARIF 2.1.0 (generata via stdlib `encoding/json`):** `CONFIRMED` -> `level: "error"`; `SUSPECTED` -> `level: "warning"`; `BASELINED`, `PASS`, `INCONCLUSIVE` e `SKIPPED_*` **non** vengono emessi in `results` (errori `exit 2` vanno in `toolExecutionNotifications`). In `v0.2.0` il flag `--sarif-min-severity` (default CLI: `confirmed`; valori ammessi: `confirmed` | `suspected`) filtra i `SUSPECTED` dal file SARIF inviato a GitHub Code Scanning mantenendo il conteggio invariato in JSON e terminale.
 - **Specificazione `partialFingerprints` SARIF (Precisazione Tecnica Gate 3):**
   - `partialFingerprints["tenantdiff/v1"]` nel file SARIF deve essere calcolato **esclusivamente** su `(method, route_template, attack_vector, actor_pair)` (dove `attack_vector` è `rule_id + ":" + probe_context_mode` e `actor_pair` è `source_actor + "->" + probe_actor`), e **MAI** su file sorgente o numero di riga.
   - Ciò garantisce che l'ancoraggio di `physicalLocation` a `tenantdiff.yaml` riga 1 (nessun file/riga inventato su controller) **non** faccia collassare alert distinti su GitHub Code Scanning.

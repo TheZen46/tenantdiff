@@ -80,8 +80,8 @@ func TestRenderSARIF_SchemaAndUniquePartialFingerprints(t *testing.T) {
 		t.Fatalf("unexpected SARIF envelope: %+v", doc1)
 	}
 	run := doc1.Runs[0]
-	if len(run.Tool.Driver.Rules) != 5 {
-		t.Fatalf("expected 5 SARIF rules (TD001..TD005), got %d", len(run.Tool.Driver.Rules))
+	if len(run.Tool.Driver.Rules) != 6 {
+		t.Fatalf("expected 6 SARIF rules (TD001..TD006), got %d", len(run.Tool.Driver.Rules))
 	}
 	// Only 2 CONFIRMED + 1 SUSPECTED should be emitted (PASS & BASELINED excluded).
 	if len(run.Results) != 3 {
@@ -127,5 +127,53 @@ func TestRenderSARIF_SchemaAndUniquePartialFingerprints(t *testing.T) {
 		if strings.Contains(raw, secret) {
 			t.Fatalf("SARIF leaked raw secret %q:\n%s", secret, raw)
 		}
+	}
+
+	// Verify SARIFMinSeverity: "confirmed" drops SUSPECTED warnings and supports TD006 cleanly.
+	res.Findings = append(res.Findings, oracle.Finding{
+		Status:        oracle.StatusConfirmed,
+		RuleID:        oracle.RuleBOLAFKInjection,
+		Fingerprint:   "tdv1:55555555555555555555555555555555",
+		Method:        "PATCH",
+		RouteTemplate: "/presets/{id}",
+		SourceActor:   "tenant_a",
+		ProbeActor:    "tenant_b",
+		Evidence: oracle.SanitizedEvidence{
+			RuleID:           oracle.RuleBOLAFKInjection,
+			ConfirmBasis:     oracle.BasisCausalFKInjectionC4,
+			Reason:           "causal-fk-ownership-transfer-to-sa",
+			LeakedFields:     []string{"$.data.user"},
+			ProbeStatusCode:  200,
+			A1StatusCode:     200,
+			SanitizedMethod:  "PATCH",
+			SanitizedPath:    "/presets/2",
+			ProbeContextMode: "native_context",
+			VectorKind:       "pure_foreign",
+		},
+	})
+	var bufConfirmed bytes.Buffer
+	if err := RenderSARIF(&bufConfirmed, res, Options{
+		ToolVersion:      "0.2.0-test",
+		BaseURL:          "http://127.0.0.1:8080",
+		ConfigPath:       "tenantdiff.yaml",
+		SARIFMinSeverity: "confirmed",
+		Config:           cfg,
+	}); err != nil {
+		t.Fatalf("RenderSARIF confirmed-only failed: %v", err)
+	}
+	var docConf sarifLog
+	if err := json.Unmarshal(bufConfirmed.Bytes(), &docConf); err != nil {
+		t.Fatalf("unmarshal confirmed-only SARIF: %v", err)
+	}
+	if len(docConf.Runs[0].Results) != 3 {
+		t.Fatalf("expected 3 CONFIRMED-only SARIF results (SUSPECTED omitted), got %d", len(docConf.Runs[0].Results))
+	}
+	for _, r := range docConf.Runs[0].Results {
+		if r.Level != "error" {
+			t.Fatalf("expected only error level under SARIFMinSeverity=confirmed, got %q", r.Level)
+		}
+	}
+	if !strings.Contains(bufConfirmed.String(), `<source_actor_fk_id>`) {
+		t.Fatalf("expected TD006 PoC placeholder in SARIF, got:\n%s", bufConfirmed.String())
 	}
 }

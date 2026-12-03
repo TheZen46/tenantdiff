@@ -10,8 +10,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/TheZen46/tenantdiff/internal/config"
 	"github.com/TheZen46/tenantdiff/internal/oracle"
@@ -508,5 +511,226 @@ func TestMutation07_WrappedEnvelopeGetUnwrappedPatchConfirmed(t *testing.T) {
 	if patchFound == nil || patchFound.RuleID != oracle.RuleBOLAMutation || patchFound.Evidence.ConfirmBasis != oracle.BasisCausalWriteC4 ||
 		len(patchFound.Evidence.LeakedFields) != 1 || patchFound.Evidence.LeakedFields[0] != "$.data.secret_note" {
 		t.Fatalf("expected C4_CAUSAL_WRITE TD005 on $.data.secret_note, got %+v", patchFound)
+	}
+}
+
+func TestMutation08_TD006DirectusPresetFKInjectionVulnAndPatched(t *testing.T) {
+	uuidA := "11111111-1111-4111-8111-111111111111"
+	uuidB := "22222222-2222-4222-8222-222222222222"
+
+	runCase := func(vulnerable bool) oracle.RunResult {
+		var mu sync.Mutex
+		presetOwner := map[string]string{"1": uuidA, "2": uuidB}
+		presetBookmark := map[string]string{"1": "acme-bookmark", "2": "globex-bookmark"}
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			auth := r.Header.Get("Authorization")
+			actorUUID := ""
+			switch auth {
+			case "Bearer secret-token-a":
+				actorUUID = uuidA
+			case "Bearer secret-token-b":
+				actorUUID = uuidB
+			}
+			if r.URL.Path == "/users/me" {
+				if actorUUID == "" {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				_, _ = io.WriteString(w, `{"data":{"id":"`+actorUUID+`"}}`)
+				return
+			}
+			if !strings.HasPrefix(r.URL.Path, "/presets/") {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			pid := strings.TrimPrefix(r.URL.Path, "/presets/")
+			mu.Lock()
+			defer mu.Unlock()
+			owner, ok := presetOwner[pid]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if owner != actorUUID {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"errors":[{"message":"Forbidden"}]}`)
+				return
+			}
+			switch r.Method {
+			case http.MethodGet:
+				_, _ = io.WriteString(w, `{"data":{"id":`+pid+`,"bookmark":"`+presetBookmark[pid]+`","user":"`+owner+`"}}`)
+			case http.MethodPatch:
+				var body map[string]string
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if newUser, hasUser := body["user"]; hasUser && newUser != owner {
+					if !vulnerable {
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = io.WriteString(w, `{"errors":[{"message":"Cannot reassign preset owner"}]}`)
+						return
+					}
+					presetOwner[pid] = newUser
+				}
+				if bm, hasBM := body["bookmark"]; hasBM {
+					presetBookmark[pid] = bm
+				}
+				_, _ = io.WriteString(w, `{"data":{"id":`+pid+`,"bookmark":"`+presetBookmark[pid]+`","user":"`+presetOwner[pid]+`"}}`)
+			}
+		}))
+		defer srv.Close()
+
+		cfg, err := config.ParseConfig([]byte(`
+schema_version: 1
+target:
+  base_url: ` + srv.URL + `
+  ephemeral: true
+actors:
+  tenant_a:
+    tenant: acme
+    verify_url: /users/me
+    auth: { env: { Authorization: { var: TOK_A, prefix: "Bearer " } } }
+  tenant_b:
+    tenant: globex
+    verify_url: /users/me
+    auth: { env: { Authorization: { var: TOK_B, prefix: "Bearer " } } }
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Run(context.Background(), Options{
+			Config:         cfg,
+			Credentials:    staticCreds(),
+			AllowMutations: true,
+			Workers:        1,
+			TraceA: []trace.Record{
+				makeMutRecord(t, "tenant_a", http.MethodGet, "/presets/1", 200, "", `{"data":{"id":1,"bookmark":"acme-bookmark","user":"`+uuidA+`"}}`, 1),
+				makeMutRecord(t, "tenant_a", http.MethodPatch, "/presets/1", 200, `{"bookmark":"acme-bookmark"}`, `{"data":{"id":1,"bookmark":"acme-bookmark","user":"`+uuidA+`"}}`, 2),
+			},
+			TraceB: []trace.Record{
+				makeMutRecord(t, "tenant_b", http.MethodGet, "/presets/2", 200, "", `{"data":{"id":2,"bookmark":"globex-bookmark","user":"`+uuidB+`"}}`, 1),
+				makeMutRecord(t, "tenant_b", http.MethodPatch, "/presets/2", 200, `{"bookmark":"globex-bookmark"}`, `{"data":{"id":2,"bookmark":"globex-bookmark","user":"`+uuidB+`"}}`, 2),
+			},
+		})
+	}
+
+	vulnRes := runCase(true)
+	if vulnRes.ExitCode != 1 || vulnRes.Balance.Confirmed != 1 {
+		t.Fatalf("expected exit 1 CONFIRMED TD006 in vulnerable mode, got %+v", vulnRes)
+	}
+	var td006 *oracle.Finding
+	for i := range vulnRes.Findings {
+		if vulnRes.Findings[i].Method == http.MethodPatch {
+			td006 = &vulnRes.Findings[i]
+		}
+	}
+	if td006 == nil || td006.RuleID != oracle.RuleBOLAFKInjection || td006.Evidence.ConfirmBasis != oracle.BasisCausalFKInjectionC4 {
+		t.Fatalf("expected TD006 C4_CAUSAL_FK_INJECTION finding, got %+v", td006)
+	}
+
+	patchedRes := runCase(false)
+	if patchedRes.ExitCode != 0 || patchedRes.Balance.Confirmed != 0 || patchedRes.Balance.Inconclusive != 0 {
+		t.Fatalf("expected clean exit 0 (0 inconclusive) in patched mode, got %+v", patchedRes)
+	}
+}
+
+func TestMutation09_SubActionPostArchiveAndAsync202Polling(t *testing.T) {
+	var mu sync.Mutex
+	archived := map[string]bool{"42": false}
+	asyncState := map[string]string{"7": "queued", "8": "queued"}
+	var serverReqCount atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serverReqCount.Add(1)
+		if handlePreflightMe(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/api/items/42":
+			if r.Header.Get("Authorization") != "Bearer secret-token-a" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			st := "active"
+			if archived["42"] {
+				st = "archived"
+			}
+			_, _ = io.WriteString(w, `{"id":42,"status":"`+st+`","updated_at":"`+time.Now().Format(time.RFC3339Nano)+`"}`)
+		case "/api/items/42/archive":
+			// Vulnerable BOLA sub-action: forgets tenant check and archives resource 42.
+			archived["42"] = true
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		case "/api/items/99":
+			_, _ = io.WriteString(w, `{"id":99,"status":"active"}`)
+		case "/api/jobs/7":
+			if r.Header.Get("Authorization") != "Bearer secret-token-a" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			_, _ = io.WriteString(w, `{"id":7,"state":"`+asyncState["7"]+`"}`)
+		case "/api/jobs/7/complete":
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = io.WriteString(w, `{"accepted":true}`)
+			go func() {
+				time.Sleep(150 * time.Millisecond)
+				mu.Lock()
+				asyncState["7"] = "completed"
+				mu.Unlock()
+			}()
+		case "/api/jobs/8":
+			if r.Header.Get("Authorization") != "Bearer secret-token-a" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			_, _ = io.WriteString(w, `{"id":8,"state":"`+asyncState["8"]+`"}`)
+		case "/api/jobs/8/stalled":
+			w.WriteHeader(http.StatusAccepted)
+		case "/api/jobs/99":
+			_, _ = io.WriteString(w, `{"id":99,"state":"queued"}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := makeExecConfig(t, srv.URL, "")
+	res := Run(context.Background(), Options{
+		Config:         cfg,
+		Credentials:    staticCreds(),
+		AllowMutations: true,
+		AsyncWait:      1200 * time.Millisecond,
+		Workers:        1,
+		TraceA: []trace.Record{
+			makeMutRecord(t, "tenant_a", http.MethodGet, "/api/items/42", 200, "", `{"id":42,"status":"active"}`, 1),
+			makeMutRecord(t, "tenant_a", http.MethodPost, "/api/items/42/archive", 200, "", `{"ok":true}`, 2),
+			makeMutRecord(t, "tenant_a", http.MethodGet, "/api/jobs/7", 200, "", `{"id":7,"state":"queued"}`, 3),
+			makeMutRecord(t, "tenant_a", http.MethodPost, "/api/jobs/7/complete", 202, "", `{"accepted":true}`, 4),
+			makeMutRecord(t, "tenant_a", http.MethodGet, "/api/jobs/8", 200, "", `{"id":8,"state":"queued"}`, 5),
+			makeMutRecord(t, "tenant_a", http.MethodPost, "/api/jobs/8/stalled", 202, "", "", 6),
+		},
+		TraceB: []trace.Record{
+			makeMutRecord(t, "tenant_b", http.MethodGet, "/api/items/99", 200, "", `{"id":99,"status":"active"}`, 1),
+			makeMutRecord(t, "tenant_b", http.MethodGet, "/api/jobs/99", 200, "", `{"id":99,"state":"queued"}`, 2),
+		},
+	})
+
+	if res.ExitCode != 1 || res.Balance.Confirmed != 2 || res.Balance.SkippedUnpaired != 1 {
+		t.Fatalf("expected 2 CONFIRMED (sub-action + async 202) and 1 SKIPPED_UNPAIRED (stalled 202), got %+v", res.Balance)
+	}
+	var gotAsyncUnconfirmed bool
+	for _, f := range res.Findings {
+		if f.RouteTemplate == "/api/jobs/{id}/stalled" && f.Status == oracle.StatusSkippedUnpaired && f.Evidence.Reason == "async-202-unconfirmed" {
+			gotAsyncUnconfirmed = true
+		}
+	}
+	if !gotAsyncUnconfirmed {
+		t.Fatalf("expected stalled 202 to yield async-202-unconfirmed, got %+v", res.Findings)
 	}
 }

@@ -24,7 +24,7 @@ const (
 	StatusSkippedPolicy   Status = "SKIPPED_POLICY"
 )
 
-// RuleID identifies the v0.1 finding rule code (TD001-TD005).
+// RuleID identifies the finding rule code (TD001-TD006).
 type RuleID string
 
 const (
@@ -33,6 +33,7 @@ const (
 	RuleBOLAUnauth      RuleID = "TD003"
 	RuleBFLAAction      RuleID = "TD004"
 	RuleBOLAMutation    RuleID = "TD005"
+	RuleBOLAFKInjection RuleID = "TD006"
 )
 
 // ConfirmBasis identifies the deterministic proof mechanism behind a CONFIRMED finding.
@@ -43,6 +44,7 @@ const (
 	BasisExclusiveTransferC2 ConfirmBasis = "C2_TWIN_EXCLUSIVE"
 	BasisAdminOnlyBFLAC3     ConfirmBasis = "C3_ADMIN_ONLY"
 	BasisCausalWriteC4       ConfirmBasis = "C4_CAUSAL_WRITE"
+	BasisCausalFKInjectionC4 ConfirmBasis = "C4_CAUSAL_FK_INJECTION"
 )
 
 // ProbeSnapshot holds parsed response metadata and flattened JSON leaves for one HTTP call.

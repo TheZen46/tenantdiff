@@ -31,6 +31,11 @@ type MutationPayload struct {
 	Body        []byte
 }
 
+var volatileMutationKeys = map[string]struct{}{
+	"updated_at": {}, "modified_at": {}, "last_modified": {}, "timestamp": {},
+	"request_id": {}, "trace_id": {}, "nonce": {}, "csrf_token": {}, "etag": {},
+}
+
 // MutationEvalInput supplies all live snapshots needed for causal write/delete evaluation.
 type MutationEvalInput struct {
 	Group                 align.AlignedGroup
@@ -38,15 +43,32 @@ type MutationEvalInput struct {
 	ProbeActor            string
 	Vector                align.ProbeVector
 	SBefore               ProbeSnapshot
+	SBefore2              *ProbeSnapshot
 	Probe                 ProbeSnapshot
 	SAfter                *ProbeSnapshot
 	ControlProbeRB        *ProbeSnapshot
 	ControlProbeAttempted bool
+	IsSubAction           bool
+	AsyncExhausted        bool
 	TargetField           string
 	BeforeValue           string
 	TargetValue           string
 	Config                *config.Config
 	Baseline              *config.Baseline
+}
+
+// BuildSubActionPayload preserves any recorded JSON object body for single-resource sub-actions.
+func BuildSubActionPayload(origReqBody json.RawMessage) MutationPayload {
+	trimmed := bytes.TrimSpace(origReqBody)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return MutationPayload{}
+	}
+	if obj, ok := decodeJSONObject(trimmed); ok {
+		if encoded, err := json.Marshal(obj); err == nil {
+			return MutationPayload{Body: encoded}
+		}
+	}
+	return MutationPayload{Body: trimmed}
 }
 
 var singleObjectEnvelopeKeys = []string{"data", "item", "result", "record"}
@@ -161,9 +183,16 @@ func EvaluateMutation(in MutationEvalInput) Finding {
 		return base
 	}
 	if p.StatusCode == 202 {
-		base.Status = StatusSkippedUnpaired
-		base.Evidence.Reason = "async-202-unsupported"
-		return base
+		if in.AsyncExhausted {
+			base.Status = StatusSkippedUnpaired
+			base.Evidence.Reason = "async-202-unconfirmed"
+			return base
+		}
+		if in.SAfter == nil {
+			base.Status = StatusSkippedUnpaired
+			base.Evidence.Reason = "async-202-unsupported"
+			return base
+		}
 	}
 	if p.StatusCode == 401 || p.StatusCode == 404 || p.StatusCode == 410 {
 		base.Status = StatusPass
@@ -209,6 +238,35 @@ func EvaluateMutation(in MutationEvalInput) Finding {
 	if p.StatusCode < 200 || p.StatusCode > 299 {
 		base.Status = StatusInconclusive
 		base.Evidence.Reason = fmt.Sprintf("unexpected-mutation-status-%d", p.StatusCode)
+		return base
+	}
+
+	if in.IsSubAction {
+		if in.SAfter == nil || in.SAfter.TransportError != "" || in.SAfter.StatusCode >= 500 || in.SAfter.StatusCode == 429 {
+			base.Status = StatusInconclusive
+			base.Evidence.Reason = "readback-s-after-failed"
+			return base
+		}
+		if in.SAfter.StatusCode == 404 || in.SAfter.StatusCode == 410 {
+			return applyBaseline(compat, base, StatusConfirmed, inferMutationRuleID(in), BasisCausalWriteC4, "causal-subaction-delete-404", []string{"status_code"}, nil, 1, 0, false)
+		}
+		if in.SAfter.StatusCode >= 200 && in.SAfter.StatusCode <= 299 {
+			var pathVol map[string]struct{}
+			if in.SBefore2 != nil {
+				pathVol = BuildVolatilityMask(in.SBefore.Leaves, in.SBefore2.Leaves)
+			}
+			if changed := DetectSoftDeleteTransition(in.SBefore.Leaves, in.SAfter.Leaves); len(changed) > 0 {
+				return applyBaseline(compat, base, StatusConfirmed, inferMutationRuleID(in), BasisCausalWriteC4, "causal-subaction-state-change", changed, nil, len(changed), 0, false)
+			}
+			if changed := DetectNonVolatileStateChange(in.SBefore.Leaves, in.SAfter.Leaves, pathVol); len(changed) > 0 {
+				return applyBaseline(compat, base, StatusConfirmed, inferMutationRuleID(in), BasisCausalWriteC4, "causal-subaction-state-change", changed, nil, len(changed), 0, false)
+			}
+			base.Status = StatusPass
+			base.Evidence.Reason = "silent-ignore-no-state-change"
+			return base
+		}
+		base.Status = StatusInconclusive
+		base.Evidence.Reason = fmt.Sprintf("unexpected-subaction-readback-%d", in.SAfter.StatusCode)
 		return base
 	}
 
@@ -287,6 +345,37 @@ func DetectSoftDeleteTransition(before, after []trace.JSONLeaf) []string {
 				changed = append(changed, al.Path)
 			}
 		}
+	}
+	return dedupeSorted(changed)
+}
+
+// DetectNonVolatileStateChange returns sorted JSON paths whose stable values changed between
+// before and after while excluding volatile baseline paths, timestamps, and pagination fields.
+func DetectNonVolatileStateChange(before, after []trace.JSONLeaf, pathVol map[string]struct{}) []string {
+	mBefore := groupLeavesByPath(before)
+	mAfter := groupLeavesByPath(after)
+	var changed []string
+	seen := make(map[string]struct{})
+	check := func(p string) {
+		if _, dup := seen[p]; dup {
+			return
+		}
+		seen[p] = struct{}{}
+		if _, vol := pathVol[p]; vol || IsPaginationPath(p) {
+			return
+		}
+		if _, isVolKey := volatileMutationKeys[lastKeyLower(p)]; isVolKey {
+			return
+		}
+		if mBefore[p] != mAfter[p] {
+			changed = append(changed, p)
+		}
+	}
+	for p := range mBefore {
+		check(p)
+	}
+	for p := range mAfter {
+		check(p)
 	}
 	return dedupeSorted(changed)
 }

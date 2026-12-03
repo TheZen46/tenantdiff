@@ -131,8 +131,8 @@ func Align(traceA, traceB []trace.Record, opts Options) Result {
 	return Result{Groups: groups, MutationPairs: mutPairs, HasTraceB: len(traceB) > 0}
 }
 
-// PairMutations pairs PUT/PATCH/DELETE mutations with eligible GET read-backs on the same resource,
-// enforcing the anti-filter-API query-parameter guard.
+// PairMutations pairs PUT/PATCH/DELETE mutations (and single-resource POST/PUT/PATCH sub-actions)
+// with eligible GET read-backs on the same resource or parent resource, enforcing the anti-filter-API query guard.
 func PairMutations(traceA []trace.Record) []MutationPair {
 	getsByRes := make(map[string][]trace.Record)
 	for _, rec := range traceA {
@@ -142,14 +142,35 @@ func PairMutations(traceA []trace.Record) []MutationPair {
 	}
 	var pairs []MutationPair
 	for _, rec := range traceA {
-		if rec.Method != "PUT" && rec.Method != "PATCH" && rec.Method != "DELETE" {
+		isPOST := rec.Method == "POST"
+		if !isPOST && rec.Method != "PUT" && rec.Method != "PATCH" && rec.Method != "DELETE" {
 			continue
 		}
-		if rec.Status == 202 {
-			pairs = append(pairs, MutationPair{Mutation: rec, UnpairedReason: "async-202-unsupported"})
-			continue
+		var cands []trace.Record
+		var isSubAction bool
+		if isPOST {
+			pKey, ok := parentResourcePairKey(rec)
+			if !ok {
+				continue
+			}
+			cands = getsByRes[pKey]
+			if len(cands) == 0 {
+				continue
+			}
+			isSubAction = true
+		} else {
+			if rec.Status == 202 {
+				pairs = append(pairs, MutationPair{Mutation: rec, UnpairedReason: "async-202-unsupported"})
+				continue
+			}
+			cands = getsByRes[resourcePairKey(rec)]
+			if len(cands) == 0 {
+				if pKey, ok := parentResourcePairKey(rec); ok && len(getsByRes[pKey]) > 0 {
+					cands = getsByRes[pKey]
+					isSubAction = true
+				}
+			}
 		}
-		cands := getsByRes[resourcePairKey(rec)]
 		if len(cands) == 0 {
 			pairs = append(pairs, MutationPair{Mutation: rec, UnpairedReason: "no-matching-get"})
 			continue
@@ -162,7 +183,7 @@ func PairMutations(traceA []trace.Record) []MutationPair {
 				}
 			}
 			if len(matched) == 0 {
-				pairs = append(pairs, MutationPair{Mutation: rec, UnpairedReason: "query-filter-mismatch"})
+				pairs = append(pairs, MutationPair{Mutation: rec, IsSubAction: isSubAction, UnpairedReason: "query-filter-mismatch"})
 				continue
 			}
 			cands = matched
@@ -184,9 +205,40 @@ func PairMutations(traceA []trace.Record) []MutationPair {
 			}
 			return cmpStableRecordTie(a, b)
 		})
-		pairs = append(pairs, MutationPair{Mutation: rec, ReadBack: &sorted[0], Paired: true})
+		pairs = append(pairs, MutationPair{Mutation: rec, ReadBack: &sorted[0], Paired: true, IsSubAction: isSubAction})
 	}
 	return pairs
+}
+
+// parentResourcePairKey returns the parent resource lookup key when rec is a static sub-action
+// path under an ID-bearing resource (e.g. POST /api/items/42/archive -> /api/items/42).
+func parentResourcePairKey(rec trace.Record) (string, bool) {
+	trimmed := strings.TrimPrefix(rec.URL.NormalizedPathNoTrailing, "/")
+	if trimmed == "" {
+		return "", false
+	}
+	segs := strings.Split(trimmed, "/")
+	if len(segs) < 3 {
+		return "", false
+	}
+	lastRaw := segs[len(segs)-1]
+	last, err := url.PathUnescape(lastRaw)
+	if err != nil {
+		last = lastRaw
+	}
+	if last == "" || (strings.HasPrefix(last, "{") && strings.HasSuffix(last, "}")) || isIDSegment(last) {
+		return "", false
+	}
+	parentRaw := segs[len(segs)-2]
+	parentLast, err := url.PathUnescape(parentRaw)
+	if err != nil {
+		parentLast = parentRaw
+	}
+	if !isIDSegment(parentLast) {
+		return "", false
+	}
+	parentPath := "/" + strings.Join(segs[:len(segs)-1], "/")
+	return strings.ToLower(rec.URL.Host) + "\x00" + parentPath, true
 }
 
 func normalizeRouteTemplate(rec trace.Record, litCommon map[string]struct{}, slotOrder []string, cfg *config.Config) (string, MatchSource) {

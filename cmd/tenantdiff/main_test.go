@@ -581,3 +581,115 @@ canaries:
 		t.Fatalf("expected exit 1 TD001 from HAR->check E2E, got code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }
+
+func TestCLI_BaselineLifecycleAndSARIFMinSeverity(t *testing.T) {
+	var vuln atomic.Bool
+	vuln.Store(true)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/me":
+			if r.Header.Get("Authorization") == "Bearer tok-a-base" {
+				_, _ = io.WriteString(w, `{"id":1}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"id":2}`)
+		case "/api/docs/10":
+			authHdr := r.Header.Get("Authorization")
+			if authHdr == "Bearer tok-a-base" || (authHdr == "Bearer tok-b-base" && vuln.Load()) {
+				_, _ = io.WriteString(w, `{"id":10,"note":"canary-base-secret-42"}`)
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+		case "/api/docs/20":
+			_, _ = io.WriteString(w, `{"id":20,"note":"globex-doc"}`)
+		case "/api/weak/10":
+			// Non-high-entropy shared-prose overlap without canary -> SUSPECTED finding.
+			_, _ = io.WriteString(w, `{"id":10,"summary":"long shared narrative text from database without identifier"}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	bin := buildTestBinary(t)
+	traceA := filepath.Join(dir, "trace_a.jsonl")
+	traceB := filepath.Join(dir, "trace_b.jsonl")
+	cfgPath := filepath.Join(dir, "tenantdiff.yaml")
+	reportVulnPath := filepath.Join(dir, "vuln_report.json")
+	reportCleanPath := filepath.Join(dir, "clean_report.json")
+	baselinePath := filepath.Join(dir, "tenantdiff.baseline.json")
+
+	traceAData := `{"actor":"tenant_a","method":"GET","url":"` + srv.URL + `/api/docs/10","status":200,"res_body":{"id":10,"note":"canary-base-secret-42"}}` + "\n" +
+		`{"actor":"tenant_a","method":"GET","url":"` + srv.URL + `/api/weak/10","status":200,"res_body":{"id":10,"summary":"long shared narrative text from database without identifier"}}` + "\n"
+	traceBData := `{"actor":"tenant_b","method":"GET","url":"` + srv.URL + `/api/docs/20","status":200,"res_body":{"id":20,"note":"globex-doc"}}` + "\n"
+	if err := os.WriteFile(traceA, []byte(traceAData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(traceB, []byte(traceBData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(`
+schema_version: 1
+target: { base_url: `+srv.URL+` }
+actors:
+  tenant_a: { tenant: acme, verify_url: /api/me, auth: { env: { Authorization: { var: BASE_TOK_A, prefix: "Bearer " } } } }
+  tenant_b: { tenant: globex, verify_url: /api/me, auth: { env: { Authorization: { var: BASE_TOK_B, prefix: "Bearer " } } } }
+canaries:
+  tenant_a: ["canary-base-secret-42"]
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env := append(os.Environ(), "BASE_TOK_A=tok-a-base", "BASE_TOK_B=tok-b-base")
+	// 1. Capture vulnerable JSON report (contains CONFIRMED + SUSPECTED).
+	code, _, stderr := runBinary(t, bin, env,
+		"check", "--config", cfgPath, "--trace-a", traceA, "--trace-b", traceB, "--format", "json", "--out", reportVulnPath)
+	if code != 1 {
+		t.Fatalf("expected exit 1 on vulnerable baseline source run, got %d stderr=%q", code, stderr)
+	}
+
+	// 2. Verify SARIF default --sarif-min-severity=confirmed omits SUSPECTED, while suspected keeps it.
+	code, sarifConf, stderr := runBinary(t, bin, env,
+		"check", "--config", cfgPath, "--trace-a", traceA, "--trace-b", traceB, "--format", "sarif")
+	if code != 1 || strings.Contains(sarifConf, `"level": "warning"`) || !strings.Contains(sarifConf, `"level": "error"`) {
+		t.Fatalf("expected default SARIF confirmed-only to drop warning, got code=%d stderr=%q sarif:\n%s", code, stderr, sarifConf)
+	}
+	code, sarifSusp, stderr := runBinary(t, bin, env,
+		"check", "--config", cfgPath, "--trace-a", traceA, "--trace-b", traceB, "--format", "sarif", "--sarif-min-severity", "suspected")
+	if code != 1 || !strings.Contains(sarifSusp, `"level": "warning"`) {
+		t.Fatalf("expected --sarif-min-severity suspected to emit warning, got code=%d stderr=%q sarif:\n%s", code, stderr, sarifSusp)
+	}
+
+	// 3. baseline init -> check --baseline returns exit 0 (BASELINED).
+	code, outInit, stderr := runBinary(t, bin, env,
+		"baseline", "init", "--from", reportVulnPath, "--out", baselinePath, "--reason", "accepted during test fixture audit")
+	if code != 0 || !strings.Contains(outInit, "1 entries written") {
+		t.Fatalf("baseline init failed code=%d stdout=%q stderr=%q", code, outInit, stderr)
+	}
+	code, outCheckBase, stderr := runBinary(t, bin, env,
+		"check", "--config", cfgPath, "--trace-a", traceA, "--trace-b", traceB, "--baseline", baselinePath)
+	if code != 0 || !strings.Contains(outCheckBase, "BASELINED=1") {
+		t.Fatalf("expected exit 0 BASELINED=1, got code=%d stdout=%q stderr=%q", code, outCheckBase, stderr)
+	}
+
+	// 4. Patch endpoint -> generate clean report -> verify detects stale (exit 1) -> prune clears stale.
+	vuln.Store(false)
+	code, _, stderr = runBinary(t, bin, env,
+		"check", "--config", cfgPath, "--trace-a", traceA, "--trace-b", traceB, "--baseline", baselinePath, "--format", "json", "--out", reportCleanPath)
+	if code != 0 {
+		t.Fatalf("expected clean post-patch run exit 0, got %d stderr=%q", code, stderr)
+	}
+	code, outVerify, stderr := runBinary(t, bin, env,
+		"baseline", "verify", "--baseline", baselinePath, "--from", reportCleanPath)
+	if code != 1 || !strings.Contains(outVerify, "stale=1") {
+		t.Fatalf("expected baseline verify exit 1 stale=1, got code=%d stdout=%q stderr=%q", code, outVerify, stderr)
+	}
+	code, outPrune, stderr := runBinary(t, bin, env,
+		"baseline", "prune", "--baseline", baselinePath, "--from", reportCleanPath)
+	if code != 0 || !strings.Contains(outPrune, "removed=1 remaining=0") {
+		t.Fatalf("expected baseline prune removed=1 remaining=0, got code=%d stdout=%q stderr=%q", code, outPrune, stderr)
+	}
+}

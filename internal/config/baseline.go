@@ -236,3 +236,66 @@ func canonicalizeFieldList(fields []string) []string {
 	sort.Strings(out)
 	return out
 }
+
+// WriteBaseline validates b and writes it deterministically with 0600 permissions.
+func WriteBaseline(path string, b *Baseline) error {
+	if b == nil {
+		return ValidationErrors{{
+			Code:    ErrCodeBaselineInvalid,
+			Field:   "root",
+			Message: "baseline is nil",
+		}}
+	}
+	out := Baseline{
+		SchemaVersion: SupportedSchemaVersion,
+		Entries:       append([]BaselineEntry(nil), b.Entries...),
+	}
+	if out.Entries == nil {
+		out.Entries = []BaselineEntry{}
+	}
+	data, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode baseline: %w", err)
+	}
+	data = append(data, '\n')
+	if _, err := ParseBaseline(data); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return fmt.Errorf("write baseline %q: %w", path, err)
+	}
+	return nil
+}
+
+// VerifyBaseline partitions baseline entries into active matches and stale entries absent from active.
+func VerifyBaseline(b *Baseline, active map[string]struct{}) (matched, stale []BaselineEntry) {
+	if b == nil {
+		return nil, nil
+	}
+	for _, e := range b.Entries {
+		if _, ok := active[e.Fingerprint]; ok {
+			matched = append(matched, e)
+		} else {
+			stale = append(stale, e)
+		}
+	}
+	return matched, stale
+}
+
+// PruneBaseline returns a new validated Baseline containing only entries present in active
+// and the number of stale entries removed.
+func PruneBaseline(b *Baseline, active map[string]struct{}) (*Baseline, int) {
+	matched, stale := VerifyBaseline(b, active)
+	if matched == nil {
+		matched = []BaselineEntry{}
+	}
+	pruned := &Baseline{
+		SchemaVersion: SupportedSchemaVersion,
+		Entries:       matched,
+		byFingerprint: make(map[string]BaselineEntry, len(matched)),
+	}
+	for _, e := range matched {
+		pruned.byFingerprint[e.Fingerprint] = e
+	}
+	return pruned, len(stale)
+}

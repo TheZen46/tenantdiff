@@ -423,3 +423,65 @@ tenant_context:
 		})
 	}
 }
+
+func TestConfig_MutationsFKFieldsAndBaselineLifecycle(t *testing.T) {
+	validYAML := `
+schema_version: 1
+target: { base_url: http://127.0.0.1:8080 }
+actors:
+  tenant_a: { tenant: acme, auth: { env: { Authorization: { var: A } } } }
+  tenant_b: { tenant: globex, auth: { env: { Authorization: { var: B } } } }
+mutations:
+  fk_fields: ["author_id", "workspace_id"]
+`
+	cfg, err := ParseConfig([]byte(validYAML))
+	if err != nil {
+		t.Fatalf("expected valid mutations.fk_fields config, got %v", err)
+	}
+	if len(cfg.Mutations.FKFields) != 2 || cfg.Mutations.FKFields[0] != "author_id" {
+		t.Fatalf("unexpected fk_fields: %+v", cfg.Mutations.FKFields)
+	}
+
+	invalidYAML := strings.Replace(validYAML, `"author_id", "workspace_id"`, `"author_id", "   "`, 1)
+	if _, err := ParseConfig([]byte(invalidYAML)); !HasCode(err, ErrCodeSchemaInvalid) {
+		t.Fatalf("expected %s on empty fk_fields item, got %v", ErrCodeSchemaInvalid, err)
+	}
+
+	fp1 := ComputeBaselineFingerprint("TD001", "GET", "/api/items/{id}", "tenant_a", "tenant_b", "native_context", []string{"$.id"})
+	fp2 := ComputeBaselineFingerprint("TD006", "PATCH", "/presets/{id}", "tenant_a", "tenant_b", "native_context", []string{"$.data.user"})
+	b := &Baseline{
+		SchemaVersion: SupportedSchemaVersion,
+		Entries: []BaselineEntry{
+			{
+				Fingerprint: fp1, RuleID: "TD001", Method: "GET", RouteTemplate: "/api/items/{id}",
+				SourceActor: "tenant_a", ProbeActor: "tenant_b", ProbeContextMode: "native_context",
+				LeakedFields: []string{"$.id"}, Reason: "accepted shared reference", CreatedAt: "2026-01-01T00:00:00Z",
+			},
+			{
+				Fingerprint: fp2, RuleID: "TD006", Method: "PATCH", RouteTemplate: "/presets/{id}",
+				SourceActor: "tenant_a", ProbeActor: "tenant_b", ProbeContextMode: "native_context",
+				LeakedFields: []string{"$.data.user"}, Reason: "legacy false positive fixed later", CreatedAt: "2026-01-01T00:00:00Z",
+			},
+		},
+	}
+	outPath := t.TempDir() + "/baseline.json"
+	if err := WriteBaseline(outPath, b); err != nil {
+		t.Fatalf("WriteBaseline failed: %v", err)
+	}
+	loaded, err := LoadBaseline(outPath)
+	if err != nil {
+		t.Fatalf("LoadBaseline failed: %v", err)
+	}
+	active := map[string]struct{}{fp2: {}}
+	matched, stale := VerifyBaseline(loaded, active)
+	if len(matched) != 1 || matched[0].Fingerprint != fp2 || len(stale) != 1 || stale[0].Fingerprint != fp1 {
+		t.Fatalf("unexpected VerifyBaseline result matched=%+v stale=%+v", matched, stale)
+	}
+	pruned, removed := PruneBaseline(loaded, active)
+	if removed != 1 || len(pruned.Entries) != 1 || pruned.Entries[0].Fingerprint != fp2 {
+		t.Fatalf("unexpected PruneBaseline result removed=%d entries=%+v", removed, pruned.Entries)
+	}
+	if _, ok := pruned.Lookup(fp2); !ok {
+		t.Fatalf("expected lookup index preserved on pruned baseline")
+	}
+}

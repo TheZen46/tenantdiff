@@ -29,12 +29,18 @@ const (
 
 // Config models the root tenantdiff.yaml v1.0 schema.
 type Config struct {
-	SchemaVersion int                   `yaml:"schema_version"`
-	Target        TargetConfig          `yaml:"target"`
+	SchemaVersion int                    `yaml:"schema_version"`
+	Target        TargetConfig           `yaml:"target"`
 	Actors        map[string]ActorConfig `yaml:"actors"`
-	TenantContext TenantContextConfig   `yaml:"tenant_context"`
-	Canaries      map[string][]Canary   `yaml:"canaries"`
-	Policy        PolicyConfig          `yaml:"policy"`
+	TenantContext TenantContextConfig    `yaml:"tenant_context"`
+	Canaries      map[string][]Canary    `yaml:"canaries"`
+	Policy        PolicyConfig           `yaml:"policy"`
+	Mutations     MutationsConfig        `yaml:"mutations"`
+}
+
+// MutationsConfig configures v0.2 write-side probing hints such as additional FK/owner field names.
+type MutationsConfig struct {
+	FKFields []string `yaml:"fk_fields"`
 }
 
 // TargetConfig configures the target HTTP API under test.

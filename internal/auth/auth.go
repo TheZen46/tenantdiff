@@ -260,8 +260,12 @@ type PreflightOptions struct {
 	InferredVerifyURLs             map[string]string
 }
 
-// PreflightReport summarizes verified actor session healthcheck paths and response hashes.
-type PreflightReport struct{ VerifiedActors, ResponseHashes map[string]string }
+// PreflightReport summarizes verified actor session healthcheck paths, response hashes, and extracted identity IDs.
+type PreflightReport struct {
+	VerifiedActors map[string]string
+	ResponseHashes map[string]string
+	IdentityIDs    map[string]string
+}
 
 // RunPreflight enforces verify_url requirements, credential distinctness, live auth health, and Identity(A) != Identity(B).
 func RunPreflight(ctx context.Context, opts PreflightOptions) (*PreflightReport, error) {
@@ -288,7 +292,11 @@ func RunPreflight(ctx context.Context, opts PreflightOptions) (*PreflightReport,
 		}
 	}
 	srcCreds := opts.Credentials[opts.SourceActor]
-	rep := &PreflightReport{make(map[string]string, len(actors)), make(map[string]string, len(actors))}
+	rep := &PreflightReport{
+		VerifiedActors: make(map[string]string, len(actors)),
+		ResponseHashes: make(map[string]string, len(actors)),
+		IdentityIDs:    make(map[string]string, len(actors)),
+	}
 	for _, id := range actors {
 		if id == "anonymous" {
 			continue
@@ -309,11 +317,14 @@ func RunPreflight(ctx context.Context, opts PreflightOptions) (*PreflightReport,
 		if vp == "" {
 			continue
 		}
-		hash, err := probeVerifyURL(ctx, client, opts.Config, id, opts.BaseURLOverride, vp, opts.Credentials[id], opts.SessionManager)
+		hash, identityID, err := probeVerifyURL(ctx, client, opts.Config, id, opts.BaseURLOverride, vp, opts.Credentials[id], opts.SessionManager)
 		if err != nil {
 			return nil, err
 		}
 		rep.VerifiedActors[id], rep.ResponseHashes[id] = vp, hash
+		if identityID != "" {
+			rep.IdentityIDs[id] = identityID
+		}
 	}
 	if srcHash := rep.ResponseHashes[opts.SourceActor]; srcHash != "" {
 		srcPath := rep.VerifiedActors[opts.SourceActor]
@@ -326,8 +337,10 @@ func RunPreflight(ctx context.Context, opts PreflightOptions) (*PreflightReport,
 	return rep, nil
 }
 
-func probeVerifyURL(ctx context.Context, client *http.Client, cfg *config.Config, actorID, baseOverride, verifyPath string, creds *Credentials, sm *SessionManager) (string, error) {
-	fail := func(msg string) (string, error) { return "", &AuthError{ErrCodePreflightAuthFailed, actorID, msg} }
+func probeVerifyURL(ctx context.Context, client *http.Client, cfg *config.Config, actorID, baseOverride, verifyPath string, creds *Credentials, sm *SessionManager) (string, string, error) {
+	fail := func(msg string) (string, string, error) {
+		return "", "", &AuthError{ErrCodePreflightAuthFailed, actorID, msg}
+	}
 	baseURL := strings.TrimSpace(baseOverride)
 	if baseURL == "" {
 		if baseURL = cfg.Actors[actorID].BaseURL; baseURL == "" {
@@ -363,9 +376,57 @@ func probeVerifyURL(ctx context.Context, client *http.Client, cfg *config.Config
 	}
 	if trimmed := bytes.TrimSpace(body); len(trimmed) > 0 {
 		sum := sha256.Sum256(trimmed)
-		return hex.EncodeToString(sum[:]), nil
+		return hex.EncodeToString(sum[:]), extractIdentityID(trimmed), nil
 	}
-	return "", nil
+	return "", "", nil
+}
+
+func extractIdentityID(body []byte) string {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var root map[string]any
+	if err := dec.Decode(&root); err != nil || len(root) == 0 {
+		return ""
+	}
+	for _, path := range [][]string{
+		{"id"},
+		{"data", "id"},
+		{"user", "id"},
+		{"user_id"},
+		{"data", "user", "id"},
+		{"data", "user_id"},
+	} {
+		if val := lookupScalarAt(root, path); val != "" {
+			return val
+		}
+	}
+	return ""
+}
+
+func lookupScalarAt(obj map[string]any, path []string) string {
+	cur := any(obj)
+	for i, seg := range path {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return ""
+		}
+		v, exists := m[seg]
+		if !exists {
+			return ""
+		}
+		if i == len(path)-1 {
+			switch s := v.(type) {
+			case string:
+				return strings.TrimSpace(s)
+			case json.Number:
+				return strings.TrimSpace(s.String())
+			default:
+				return ""
+			}
+		}
+		cur = v
+	}
+	return ""
 }
 
 // IsLoginRedirect reports whether status/Location indicates an HTTP redirect to an authentication page.

@@ -259,3 +259,28 @@ func TestPairMutations_AntiFilterAPIGuard(t *testing.T) {
 		t.Fatalf("expected DELETE 202 rejected with async-202-unsupported, got %+v", pairs[3])
 	}
 }
+
+func TestPairMutations_SubActionParentMatchAndCollectionPostExcluded(t *testing.T) {
+	getItem := mustRecord(t, "tenant_a", "GET", "/api/items/42", 200, []trace.JSONLeaf{
+		{Path: "$.id", Type: trace.LeafNumber, Value: "42"},
+		{Path: "$.status", Type: trace.LeafString, Value: "active"},
+	}, "", 1)
+	postArchive := mustRecord(t, "tenant_a", "POST", "/api/items/42/archive", 200, nil, "", 2)
+	postCollection := mustRecord(t, "tenant_a", "POST", "/api/items", 201, nil, "", 3)
+	postSubWithQueryMismatch := mustRecord(t, "tenant_a", "POST", "/api/items/42/publish?scope=full", 200, nil, "", 4)
+	putSubStatus := mustRecord(t, "tenant_a", "PUT", "/api/items/42/status", 200, nil, "", 5)
+
+	pairs := PairMutations([]trace.Record{getItem, postArchive, postCollection, postSubWithQueryMismatch, putSubStatus})
+	if len(pairs) != 3 {
+		t.Fatalf("expected 3 pairs (POST collection ignored), got %d: %+v", len(pairs), pairs)
+	}
+	if !pairs[0].Paired || !pairs[0].IsSubAction || pairs[0].ReadBack.URL.EscapedPath != "/api/items/42" {
+		t.Fatalf("expected POST /api/items/42/archive paired to parent GET with IsSubAction=true, got %+v", pairs[0])
+	}
+	if pairs[1].Paired || !pairs[1].IsSubAction || pairs[1].UnpairedReason != "query-filter-mismatch" {
+		t.Fatalf("expected sub-action with unmatched query rejected with query-filter-mismatch, got %+v", pairs[1])
+	}
+	if !pairs[2].Paired || !pairs[2].IsSubAction || pairs[2].ReadBack.URL.EscapedPath != "/api/items/42" {
+		t.Fatalf("expected PUT /api/items/42/status fallback to parent GET, got %+v", pairs[2])
+	}
+}

@@ -51,5 +51,12 @@ In una pipeline CI che blocca le Pull Request (`pr-gate`), un tasso di falsi pos
 - Presigned URL Hijack (S3/GCS/Azure SAS) come regola `CONFIRMED`.
 - Diff su CSV, hash-diff su binari opachi e parser dedicati PDF/XLSX/DOCX.
 - Existence Oracle `403` vs `404` e Best-Effort Restore automatico su `R_A`.
-- Sub-Action Parent Match, `POST` blind FK-injection / owner reassignment e polling async `202 Accepted`.
+- Sub-Action Parent Match, `POST` blind FK-injection / owner reassignment e polling async `202 Accepted` *(implementati in `v0.2.0`, vedi Addendum sotto e [ADR-006](ADR-006-v02-engine-expansion.md))*.
 - GraphQL AST / partial resolution.
+
+---
+
+## Addendum v0.2.0 — Estensioni Write-Side (`TD006`, Sub-Action, Polling `202`)
+1. **`TD006` (`BOLA_FK_INJECTION`, `CWE-639`):** su mutazioni paired `PUT`/`PATCH`/`POST` sub-action in `--allow-mutations`, se il body o lo snapshot `S_before_B` contiene un campo FK/ownership sostituibile (`user`, `user_id`, `owner`, `owner_id`, `org_id`, `organization_id`, `tenant_id`, `project_id`, `account_id`, o `mutations.fk_fields` configurati) e viene risolto un identificatore distinto di `source_actor` (`S_before_A`, `IdentityIDs` estratti da `verify_url`, o `tenant_context.values`), `tenantdiff` invia `M(B -> R_B)` iniettando l'ID di `A` e conferma `CONFIRMED TD006 (C4_CAUSAL_FK_INJECTION)` tramite prova causale su `S_after_B`, nuovo accesso `S_after_A` su `R_B` (modello Directus `CVE-2024-6534`), oppure comparsa di canary di `A`. Su `400`/`403`/`419`/`422` applica il Self-Mutation Control Probe su `R_B`.
+2. **Sub-Action Parent Match (`internal/align`):** `POST`/`PUT`/`PATCH`/`DELETE` verso `<parent_id>/<action_statica>` vengono accoppiate alla `GET <parent_id>` rispettando la guardia anti-filter-API (le `POST` su collezioni restano escluse come `unsupported-mutation-method`). I timestamp/campi volatili sono esclusi tramite doppio snapshot pre-mutazione e maschera `volatileMutationKeys`.
+3. **Polling Bounded `202 Accepted` (`--async-wait`, default `2s`):** fino a 3 tentativi con backoff esponenziale entro `--async-wait` per confermare mutazioni asincrone; in assenza di conferma il verdetto resta `SKIPPED_UNPAIRED (async-202-unconfirmed)` senza gonfiare `unverified_ratio`.

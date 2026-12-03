@@ -23,6 +23,7 @@ const (
 	defaultWorkers          = 8
 	defaultBudget           = 90 * time.Second
 	defaultBreakerThreshold = 3
+	defaultAsyncWait        = 2 * time.Second
 )
 
 // Options configures a Read-Only differential CI/CD execution run.
@@ -39,6 +40,7 @@ type Options struct {
 	ProbeActors         []string
 	Workers             int
 	Budget              time.Duration
+	AsyncWait           time.Duration
 	AllowUnverifiedAuth bool
 	AllowMutations      bool
 	SkipPreflight       bool
@@ -127,8 +129,9 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 	}
 
 	inferredVerify := inferVerifyURLs(opts.TraceA, opts.TraceB)
+	var identityIDs map[string]string
 	if !opts.SkipPreflight {
-		_, err := auth.RunPreflight(budgetCtx, auth.PreflightOptions{
+		preflightRep, err := auth.RunPreflight(budgetCtx, auth.PreflightOptions{
 			Config:              opts.Config,
 			Credentials:         creds,
 			SessionManager:      sm,
@@ -147,6 +150,9 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 				PrecheckErrors: []oracle.IntegrityError{integrityFromErr("PREFLIGHT_FAILED", err)},
 				DurationMs:     time.Since(start).Milliseconds(),
 			})
+		}
+		if preflightRep != nil {
+			identityIDs = preflightRep.IdentityIDs
 		}
 	}
 
@@ -185,9 +191,13 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 			findings[i] = skippedFinding(g, sourceActor, oracle.StatusSkippedUnpaired, "read-only-profile")
 			continue
 		}
-		if g.Method == http.MethodPut || g.Method == http.MethodPatch || g.Method == http.MethodDelete {
+		if g.Method == http.MethodPut || g.Method == http.MethodPatch || g.Method == http.MethodDelete || g.Method == http.MethodPost {
 			if _, ok := firstPairedMutation(g.MutationPairs); !ok {
-				findings[i] = skippedFinding(g, sourceActor, oracle.StatusSkippedUnpaired, firstUnpairedReason(g.MutationPairs))
+				reason := "unsupported-mutation-method"
+				if g.Method != http.MethodPost || len(g.MutationPairs) > 0 {
+					reason = firstUnpairedReason(g.MutationPairs)
+				}
+				findings[i] = skippedFinding(g, sourceActor, oracle.StatusSkippedUnpaired, reason)
 				continue
 			}
 			if g.Method == http.MethodDelete {
@@ -281,7 +291,7 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 	wg.Wait()
 
 	if opts.AllowMutations {
-		runMutationPhase(budgetCtx, runner, opts, aligned, writeIdx, sourceActor, shortCircuit, recordCanaries, findings)
+		runMutationPhase(budgetCtx, runner, opts, aligned, identityIDs, writeIdx, sourceActor, shortCircuit, recordCanaries, findings)
 		sort.SliceStable(deleteIdx, func(i, j int) bool {
 			di, dj := pathDepth(aligned.Groups[deleteIdx[i]].RouteTemplate), pathDepth(aligned.Groups[deleteIdx[j]].RouteTemplate)
 			if di != dj {
@@ -289,7 +299,7 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 			}
 			return aligned.Groups[deleteIdx[i]].RouteTemplate < aligned.Groups[deleteIdx[j]].RouteTemplate
 		})
-		runMutationPhase(budgetCtx, runner, opts, aligned, deleteIdx, sourceActor, shortCircuit, recordCanaries, findings)
+		runMutationPhase(budgetCtx, runner, opts, aligned, identityIDs, deleteIdx, sourceActor, shortCircuit, recordCanaries, findings)
 	}
 
 	var preErrors []oracle.IntegrityError

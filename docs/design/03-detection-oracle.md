@@ -153,3 +153,17 @@ flowchart TD
     DiffCheck -- "DELETE: 404/410 o transizione Soft-Delete" --> ConfDel["Verdict: CONFIRMED (C4 Delete)"]
     DiffCheck -- "S_after == S_before" --> PassSilent["Verdetto: PASS (Silent Ignore)"]
 ```
+
+---
+
+## 5. Estensioni Oracolo Write-Side `v0.2.0` (`TD006`, Sub-Action Parent Match e Polling `202`)
+
+1. **`TD006` (`BOLA_FK_INJECTION`, `CWE-639`, basis `C4_CAUSAL_FK_INJECTION`):**
+   - Rileva reassignment illecito di ownership / foreign-key su una risorsa di Tenant B (`M(B -> R_B)` con iniezione di `id_A`) su mutazioni `PUT`/`PATCH`/`POST` sub-action in `--allow-mutations`.
+   - Risoluzione autonoma di `id_A != id_B`: in ordine da `S_before_A` live, `IdentityIDs` estratti da `verify_url` in pre-flight (`$.id`, `$.data.id`, `$.user.id`, `$.user_id`), e `tenant_context.values`. Supporta campi standard (`user`, `user_id`, `owner`, `owner_id`, `org_id`, `organization_id`, `tenant_id`, `project_id`, `account_id`) e campi custom `mutations.fk_fields`, preservando tipi stringa e numerici JSON.
+   - Tre prove causali ammesse: (a) `S_after_B` (`2xx`) persiste `fkField == id_A`; (b) `S_before_A` negato (`401`/`403`/`404`/`410`/vuoto) e `S_after_A` legge ora `R_B` `2xx` con `fkField == id_A`; (c) comparsa in `S_after_B` di un canary di `source_actor`. Risposte `400`/`403`/`419`/`422` vengono distinte tramite Control Probe benigno su `R_B` (`PASS fk-injection-blocked` vs `INCONCLUSIVE HARNESS_CSRF_OR_VALIDATION_ERROR`).
+2. **Sub-Action Parent Match (`internal/align` + `internal/oracle`):**
+   - Accoppia `POST`/`PUT`/`PATCH`/`DELETE` sul pattern `<parent_id>/<action_statica>` (es. `POST /api/items/42/archive`) al `GET <parent_id>` più ricco rispettando la guardia query anti-filter-API (`POST` su collezioni resta esclusa).
+   - Prima della mutazione esegue doppio `GET` su `R_A` per mascherare i campi volatili dinamici, integrando la lista `volatileMutationKeys` (`updated_at`, `request_id`, `nonce`, ecc.) prima di promuovere a `CONFIRMED`.
+3. **Bounded `202 Accepted` Async Polling (`--async-wait`, default `2s`):**
+   - Fino a `3` poll con backoff esponenziale (`100ms`, `200ms`, `400ms` entro `--async-wait`). Se uno stato causale emerge entro la finestra -> `CONFIRMED` immediato; a budget esaurito senza effetto osservabile -> `SKIPPED_UNPAIRED (async-202-unconfirmed)` escluso da `unverified_ratio`.
