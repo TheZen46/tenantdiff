@@ -8,9 +8,9 @@ branding:
 
 inputs:
   version:
-    description: 'Release tag to download (e.g. v0.1.0) or "source" to build from the action checkout.'
+    description: 'Release tag to download (e.g. v0.2.0) or "source" to build from the action checkout.'
     required: false
-    default: 'v0.1.0'
+    default: 'v0.2.0'
   config:
     description: 'Path to tenantdiff.yaml configuration file.'
     required: false

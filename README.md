@@ -23,10 +23,10 @@
 
 ### 1. Install or build from source
 
-Download a pre-built static archive (`linux`/`darwin`/`windows`, `amd64`/`arm64` + `checksums.txt`) from [GitHub Releases (`v0.1.0`)](https://github.com/TheZen46/tenantdiff/releases/tag/v0.1.0), install with Go `1.27+`, or build from source:
+Download a pre-built static archive (`linux`/`darwin`/`windows`, `amd64`/`arm64` + `checksums.txt`) from [GitHub Releases (`v0.2.0`)](https://github.com/TheZen46/tenantdiff/releases/tag/v0.2.0), install with Go `1.27+`, or build from source:
 
 ```bash
-go install github.com/TheZen46/tenantdiff/cmd/tenantdiff@v0.1.0
+go install github.com/TheZen46/tenantdiff/cmd/tenantdiff@v0.2.0
 
 # Or build locally from a cloned checkout:
 CGO_ENABLED=0 go build -o tenantdiff ./cmd/tenantdiff
@@ -191,9 +191,9 @@ unverified_ratio  = (Inconclusive + SkippedBudget) / (Evaluated + Inconclusive +
 
 ---
 
-## Capabilities: `v0.1.0` vs `v0.2.0` (`dev/v0.2`)
+## Capabilities: `v0.1.0` vs `v0.2.0`
 
-| Capability | `v0.1.0` | `v0.2.0` (`dev/v0.2`) |
+| Capability | `v0.1.0` | `v0.2.0` |
 | :--- | :--- | :--- |
 | **Trace Ingestion** | Passive localhost HTTP/1.1 proxy (`record`) + public `trace.jsonl` v1.0 schema | Added `tenantdiff import-har` (`HAR 1.2` converter with preventive RAM redaction & host/actor filtering) |
 | **Authentication & Sessions** | Static `auth.env` + 1-shot pre-run `acquire` (`Client.Jar = nil`) + Auth Circuit Breaker | Added `auth.refresh` (Single-Flight Mutex + Epoch versioning), per-actor `session_mode: cookie_jar`, `auth.csrf` propagation, `IdentityIDs` extraction on `verify_url` |
@@ -244,7 +244,7 @@ External reproducible black-box harnesses live in [`TheZen46/tenantdiff-benchmar
 
 > **Methodology & Holdout Disclosure:** Only **Grafana `8.3.4` (`CVE-2022-21713`)** is an unmodified historical CVE. All **Directus `10.13.1`** and **Gitea `1.25.4`** positive scenarios (`P1`–`P3`) are **controlled RBAC/policy misconfigurations** applied via official application APIs on unmodified container images (never source-code patches). Under Phase D anti-leakage rules, `Gitea 1.25.4` was first executed cold (strict blind) on frozen [`v0.1.0-rc.1`](https://github.com/TheZen46/tenantdiff/releases/tag/v0.1.0-rc.1) (run [46966715160](https://github.com/TheZen46/tenantdiff-benchmarks/actions/runs/46966715160)), yielding **`0%` `CONFIRMED` FPR** and revealing `INCONCLUSIVE` on unseeded `200 []` `/hooks`. After implementing the generic [`SKIPPED_EMPTY`](docs/design/03-detection-oracle.md#32-tabella-di-verit%C3%A0-completa-degli-stati) classification (no Gitea-specific rules), Gitea `1.25.4` was validated against the expanded `17`-route suite and controlled RBAC/policy misconfigurations as a **post-fix (no longer blind)** validation.
 
-### Verified `v0.2.0` (`dev/v0.2`) Validation Highlights
+### Verified `v0.2.0` Validation Highlights
 
 - **Historical CVE (`Directus CVE-2024-6534` / `GHSA-3fff-gqw3-vj86`, unmodified containers):** Verified verbatim in [`TheZen46/tenantdiff-benchmarks` Run 47071406013](https://github.com/TheZen46/tenantdiff-benchmarks/actions/runs/47071406013) using vanilla `app_access: true` roles:
   - **`directus/directus:10.13.0` (vulnerable):** `exit 1` (`CONFIRMED=1` **`TD006` `BOLA_FK_INJECTION`** via `C4_CAUSAL_FK_INJECTION` / `causal-fk-ownership-transfer-to-sa` on `PATCH /presets/{id}` field `$.data.user`, `PASS=4`, `SKIPPED_POLICY=1`, `unverified_ratio=0.00%`, `155 ms`), with matching `TD006` SARIF `error` alert.

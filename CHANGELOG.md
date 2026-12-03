@@ -4,9 +4,11 @@ All notable changes to `tenantdiff` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] - v0.2.0
+## [0.2.0] - 2026-12-03
 
-### Validated Benchmarks & Fuzz Evidence (`v0.2.0` / `dev/v0.2`)
+**Second stable release (`v0.2.0`).** Adds HAR 1.2 trace ingestion (`tenantdiff import-har`), Single-Flight mid-run session refresh + per-actor `cookie_jar`/CSRF mode, `TD006` FK/ownership reassignment detection (validated on real unmodified `Directus 10.13.0 CVE-2024-6534` vs `10.13.2` patched at `0%` FPR), Sub-Action Parent Match (`POST`), bounded `202` async polling (`--async-wait`), `--sarif-min-severity`, `tenantdiff baseline init|verify|prune`, Composite GitHub Action (`action.yml`), and native Go fuzz + 120-route stress coverage.
+
+### Validated Benchmarks & Fuzz Evidence (`v0.2.0`)
 - **Real Historical CVE Validation (`Directus CVE-2024-6534` / `GHSA-3fff-gqw3-vj86`):** Verified verbatim in [`TheZen46/tenantdiff-benchmarks` Run 47071406013](https://github.com/TheZen46/tenantdiff-benchmarks/actions/runs/47071406013) (`directus/directus:10.13.0` vulnerable -> `exit 1`, `CONFIRMED=1 TD006` `C4_CAUSAL_FK_INJECTION` on `PATCH /presets/{id}`, `155 ms` + matching SARIF `error`; `directus/directus:10.13.2` patched -> `exit 0`, `CONFIRMED=0`, `0%` FPR, `0.00%` `unverified_ratio`, `153 ms`).
 - **Scale & Fuzz Hardening:** `120`-route stress test (`974.8 ms`, `389` requests, `CONFIRMED=3`, `0%` healthy FPR, `1.85%` `unverified_ratio`, zero goroutine leaks); native Go fuzz tests `10s` per target (`FuzzParseHAR` `1,918,582`, `FuzzParseReader` `1,772,510`, `FuzzFlattenJSON` `514,420`, `FuzzNormalizeTemplate` `1,987,438`, `FuzzEvaluateProbe` `354,612` execs, zero failures).
 
