@@ -42,6 +42,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "record":
 		return runRecord(ctx, args[1:], stderr)
+	case "import-har":
+		return runImportHAR(args[1:], stdout, stderr)
 	case "check":
 		return runCheck(ctx, args[1:], stdout, stderr)
 	case "version":
@@ -59,9 +61,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: tenantdiff <command> [flags]")
 	fmt.Fprintln(w, "Commands:")
-	fmt.Fprintln(w, "  record   Start passive localhost HTTP proxy to record trace.jsonl")
-	fmt.Fprintln(w, "  check    Run differential multi-tenant authorization check")
-	fmt.Fprintln(w, "  version  Print version and build metadata")
+	fmt.Fprintln(w, "  record      Start passive localhost HTTP proxy to record trace.jsonl")
+	fmt.Fprintln(w, "  import-har  Convert a HAR 1.2 archive into a redacted trace.jsonl file")
+	fmt.Fprintln(w, "  check       Run differential multi-tenant authorization check")
+	fmt.Fprintln(w, "  version     Print version and build metadata")
 }
 
 func runVersion(stdout io.Writer) int {

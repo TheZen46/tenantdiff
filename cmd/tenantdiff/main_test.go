@@ -498,3 +498,86 @@ policy:
 		}
 	}
 }
+
+func TestCLI_ImportHARToCheckEndToEnd(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/me":
+			if r.Header.Get("Authorization") == "Bearer tok-a-har" {
+				_, _ = io.WriteString(w, `{"id":1}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"id":2}`)
+		case "/api/items/101":
+			_, _ = io.WriteString(w, `{"id":101,"note":"canary-har-leak-9911"}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	bin := buildTestBinary(t)
+	harPath := filepath.Join(dir, "capture.har")
+	traceA := filepath.Join(dir, "trace_a.jsonl")
+	cfgPath := filepath.Join(dir, "tenantdiff.yaml")
+
+	harJSON := `{
+  "log": {
+    "version": "1.2",
+    "entries": [
+      {
+        "request": {
+          "method": "GET",
+          "url": "` + srv.URL + `/api/items/101?access_token=should-strip",
+          "headers": [{"name": "Authorization", "value": "Bearer tok-a-har"}]
+        },
+        "response": {
+          "status": 200,
+          "headers": [{"name": "Content-Type", "value": "application/json"}],
+          "content": {"mimeType": "application/json", "text": "{\"id\":101,\"note\":\"canary-har-leak-9911\"}"}
+        }
+      },
+      {
+        "request": {"method": "GET", "url": "` + srv.URL + `/assets/logo.png"},
+        "response": {"status": 200, "content": {"mimeType": "image/png", "text": ""}}
+      }
+    ]
+  }
+}`
+	if err := os.WriteFile(harPath, []byte(harJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(`
+schema_version: 1
+target:
+  base_url: `+srv.URL+`
+actors:
+  tenant_a:
+    tenant: acme
+    verify_url: /api/me
+    auth: { env: { Authorization: { var: HAR_TOK_A, prefix: "Bearer " } } }
+  tenant_b:
+    tenant: globex
+    verify_url: /api/me
+    auth: { env: { Authorization: { var: HAR_TOK_B, prefix: "Bearer " } } }
+canaries:
+  tenant_a: ["canary-har-leak-9911"]
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := runBinary(t, bin, nil,
+		"import-har", "--in", harPath, "--out", traceA, "--actor", "tenant_a", "--summary-json")
+	if code != 0 || !strings.Contains(stdout, `"written":1`) {
+		t.Fatalf("import-har failed code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+
+	env := append(os.Environ(), "HAR_TOK_A=tok-a-har", "HAR_TOK_B=tok-b-har")
+	code, stdout, stderr = runBinary(t, bin, env,
+		"check", "--config", cfgPath, "--trace-a", traceA, "--strict", "--format", "json")
+	if code != 1 || !strings.Contains(stdout, `"rule_id": "TD001"`) {
+		t.Fatalf("expected exit 1 TD001 from HAR->check E2E, got code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}

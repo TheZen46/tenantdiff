@@ -25,6 +25,15 @@ La redazione avviene in RAM **prima** di scrivere la riga su `trace.jsonl` (file
 
 ---
 
+## 1B. Producer HAR 1.2 Offline (`tenantdiff import-har`, v0.2.0)
+
+`tenantdiff import-har` converte archivi **HAR 1.2** esportati da Playwright (`recordHar`), Chrome DevTools, Firefox o mitmproxy in `trace.jsonl` v1.0 (`0600`):
+- **Flag principali:** `--in <file.har>`, `--out <trace.jsonl>`, `--actor <id>`, `--target-host <host|*.domain>` (alias `--include-host`), `--actor-header <header>`, `--actor-host-map <host1=a1,host2=a2>`, `--include-non2xx`, `--summary-json`.
+- **Decodifica `base64` selettiva:** i payload `response.content.encoding: "base64"` vengono decodificati solo per MIME testuali/JSON UTF-8 validi; asset binari (`image/*`, `font/*`, `application/octet-stream`, `application/pdf`, `application/wasm`) vengono scartati (`skipped_binary`).
+- **Redazione preventiva integrata:** applica in RAM `RedactRawURL`, `RedactHeaders`, `RedactJSONBody` e `MatchSecretPattern` prima di scrivere su disco, garantendo **0 hit Secret-Tripwire** su `trace.ParseFile(..., StrictSecrets: true)` e rispetto del cap `256 KiB` (`truncated: true`).
+
+---
+
 ## 2. Specifica Formale `trace.jsonl` (Schema v1.0)
 
 Formato file: **NDJSON / JSON Lines** UTF-8 (una riga = un oggetto JSON completo per scambio HTTP). Righe vuote ignorate; campi sconosciuti ignorati con singolo warning aggregato (*forward-compatibility*).
