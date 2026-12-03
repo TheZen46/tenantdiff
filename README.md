@@ -244,6 +244,14 @@ External reproducible black-box harnesses live in [`TheZen46/tenantdiff-benchmar
 
 > **Methodology & Holdout Disclosure:** Only **Grafana `8.3.4` (`CVE-2022-21713`)** is an unmodified historical CVE. All **Directus `10.13.1`** and **Gitea `1.25.4`** positive scenarios (`P1`–`P3`) are **controlled RBAC/policy misconfigurations** applied via official application APIs on unmodified container images (never source-code patches). Under Phase D anti-leakage rules, `Gitea 1.25.4` was first executed cold (strict blind) on frozen [`v0.1.0-rc.1`](https://github.com/TheZen46/tenantdiff/releases/tag/v0.1.0-rc.1) (run [46966715160](https://github.com/TheZen46/tenantdiff-benchmarks/actions/runs/46966715160)), yielding **`0%` `CONFIRMED` FPR** and revealing `INCONCLUSIVE` on unseeded `200 []` `/hooks`. After implementing the generic [`SKIPPED_EMPTY`](docs/design/03-detection-oracle.md#32-tabella-di-verit%C3%A0-completa-degli-stati) classification (no Gitea-specific rules), Gitea `1.25.4` was validated against the expanded `17`-route suite and controlled RBAC/policy misconfigurations as a **post-fix (no longer blind)** validation.
 
+### Verified `v0.2.0` (`dev/v0.2`) Validation Highlights
+
+- **Historical CVE (`Directus CVE-2024-6534` / `GHSA-3fff-gqw3-vj86`, unmodified containers):** Verified verbatim in [`TheZen46/tenantdiff-benchmarks` Run 47071406013](https://github.com/TheZen46/tenantdiff-benchmarks/actions/runs/47071406013) using vanilla `app_access: true` roles:
+  - **`directus/directus:10.13.0` (vulnerable):** `exit 1` (`CONFIRMED=1` **`TD006` `BOLA_FK_INJECTION`** via `C4_CAUSAL_FK_INJECTION` / `causal-fk-ownership-transfer-to-sa` on `PATCH /presets/{id}` field `$.data.user`, `PASS=4`, `SKIPPED_POLICY=1`, `unverified_ratio=0.00%`, `155 ms`), with matching `TD006` SARIF `error` alert.
+  - **`directus/directus:10.13.2` (patched):** `exit 0` (`CONFIRMED=0`, `SUSPECTED=0`, `PASS=5`, `SKIPPED_POLICY=1`, `INCONCLUSIVE=0`, `0%` FPR, `unverified_ratio=0.00%`, `153 ms`).
+- **120-Route Scale Stress (`internal/executor/scale_test.go`):** `TestScale_120Routes_ZeroFPR_And_ThreeRealVulns` executed `120` unique routes (`389` HTTP requests with `5–25ms` simulated server jitter, `8` workers) in `974.8 ms`, confirming all `3` planted vulnerabilities (`2x TD001` incl. Hybrid-Swap + `1x TD006`), `0%` FPR across `117` healthy routes (`unverified_ratio=1.85%`), and zero goroutine leaks.
+- **Native Go Fuzz Hardening (`10s` per target):** Zero panics or canary leaks across `FuzzParseHAR` (`1,918,582` execs), `FuzzParseReader` (`1,772,510` execs), `FuzzFlattenJSON` (`514,420` execs), `FuzzNormalizeTemplate` (`1,987,438` execs), and `FuzzEvaluateProbe` (`354,612` execs).
+
 ---
 
 ## Contributing & Licensing

@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased] - v0.2.0
 
+### Validated Benchmarks & Fuzz Evidence (`v0.2.0` / `dev/v0.2`)
+- **Real Historical CVE Validation (`Directus CVE-2024-6534` / `GHSA-3fff-gqw3-vj86`):** Verified verbatim in [`TheZen46/tenantdiff-benchmarks` Run 47071406013](https://github.com/TheZen46/tenantdiff-benchmarks/actions/runs/47071406013) (`directus/directus:10.13.0` vulnerable -> `exit 1`, `CONFIRMED=1 TD006` `C4_CAUSAL_FK_INJECTION` on `PATCH /presets/{id}`, `155 ms` + matching SARIF `error`; `directus/directus:10.13.2` patched -> `exit 0`, `CONFIRMED=0`, `0%` FPR, `0.00%` `unverified_ratio`, `153 ms`).
+- **Scale & Fuzz Hardening:** `120`-route stress test (`974.8 ms`, `389` requests, `CONFIRMED=3`, `0%` healthy FPR, `1.85%` `unverified_ratio`, zero goroutine leaks); native Go fuzz tests `10s` per target (`FuzzParseHAR` `1,918,582`, `FuzzParseReader` `1,772,510`, `FuzzFlattenJSON` `514,420`, `FuzzNormalizeTemplate` `1,987,438`, `FuzzEvaluateProbe` `354,612` execs, zero failures).
+
 ### Added
 - **Composite GitHub Action, Native Fuzz Suite & 120-Route Scale Benchmark (`action.yml`, `internal/*/fuzz_test.go`, `internal/executor/scale_test.go`):**
   - Added root [`action.yml`](action.yml) composite GitHub Action with SHA-256 checksum verification (`checksums.txt`) or `version: "source"` builds, SARIF `--sarif-min-severity` integration, and structured outputs (`exit-code`, `sarif-path`, `confirmed-count`), documented in [`docs/guides/github-actions-ci.md`](docs/guides/github-actions-ci.md).
@@ -42,6 +46,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [0.1.0-rc.1] - 2026-12-02
 
 **Status:** Feature-frozen `v0.1` pre-release published (`b530b29`). Real-app Tier-1 & Cold Holdout Blind benchmark results recorded against `v0.1.0-rc.1` in `TheZen46/tenantdiff-benchmarks` ([Run 46966715160](https://github.com/TheZen46/tenantdiff-benchmarks/actions/runs/46966715160)): `0%` `CONFIRMED` FPR across Grafana `8.3.5`, Directus `10.13.1`, and Gitea `1.25.4`; `CVE-2022-21713` (`TD001`, `80 ms`) + Directus controlled Read-Only (`TD001`, `40 ms`) and GET-paired `PATCH` (`TD004`, `60 ms`) confirmed; Gitea cold run also hit `1` `INCONCLUSIVE` (`a1-dead-or-empty` on empty `[]` `/hooks`, `33.33%` -> `exit 2`).
+
+### Validated Benchmarks & Fuzz Evidence (`v0.2.0` / `dev/v0.2`)
+- **Real Historical CVE Validation (`Directus CVE-2024-6534` / `GHSA-3fff-gqw3-vj86`):** Verified verbatim in [`TheZen46/tenantdiff-benchmarks` Run 47071406013](https://github.com/TheZen46/tenantdiff-benchmarks/actions/runs/47071406013) (`directus/directus:10.13.0` vulnerable -> `exit 1`, `CONFIRMED=1 TD006` `C4_CAUSAL_FK_INJECTION` on `PATCH /presets/{id}`, `155 ms` + matching SARIF `error`; `directus/directus:10.13.2` patched -> `exit 0`, `CONFIRMED=0`, `0%` FPR, `0.00%` `unverified_ratio`, `153 ms`).
+- **Scale & Fuzz Hardening:** `120`-route stress test (`974.8 ms`, `389` requests, `CONFIRMED=3`, `0%` healthy FPR, `1.85%` `unverified_ratio`, zero goroutine leaks); native Go fuzz tests `10s` per target (`FuzzParseHAR` `1,918,582`, `FuzzParseReader` `1,772,510`, `FuzzFlattenJSON` `514,420`, `FuzzNormalizeTemplate` `1,987,438`, `FuzzEvaluateProbe` `354,612` execs, zero failures).
 
 ### Added
 - **`internal/config`:** Strict `tenantdiff.yaml` (`schema_version: 1`) loader with unknown-field checks, v0.2 field rejections, named `tenant_context` slots, Secret-Tripwire on actor context headers, `tdv1:` field-sensitive baseline (`tenantdiff.baseline.json`), and runtime fail-fast guards.

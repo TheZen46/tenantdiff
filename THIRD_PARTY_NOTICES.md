@@ -2,7 +2,7 @@
 
 `tenantdiff` is licensed under the **Apache License, Version 2.0** (see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE)).
 
-In `v0.1`, `tenantdiff` uses only the Go standard library and a single external direct Go module dependency:
+`tenantdiff` uses only the Go standard library and a single external direct Go module dependency:
 
 | Module | Version | License(s) | Notice |
 | :--- | :--- | :--- | :--- |
