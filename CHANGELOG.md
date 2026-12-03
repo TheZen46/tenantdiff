@@ -4,6 +4,12 @@ All notable changes to `tenantdiff` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] - v0.2.0
+
+### Added
+- **Architecture & Planning:** Added [`docs/adr/ADR-006-v02-engine-expansion.md`](docs/adr/ADR-006-v02-engine-expansion.md) and [`docs/design/06-v02-architecture.md`](docs/design/06-v02-architecture.md) defining the `v0.2.0` architecture (`<= 12,500` non-test Go lines, `1` direct dependency invariant, isolated `internal/har` DAG leaf, stateful auth sessions, `TD006` FK-injection, sub-action pairing, bounded `202` polling, SARIF severity filtering, and baseline lifecycle CLI).
+- **CI:** Enabled CI workflow execution on `dev/v0.2` pushes and PRs in `.github/workflows/ci.yml`.
+
 ## [0.1.0] - 2026-12-02
 
 **First stable release (`v0.1.0`).** Includes the full Read-Only BOLA/IDOR/partial-leak/BFLA differential oracle, passive localhost recorder, `--allow-mutations` (`experimental`) causal write verification, Terminal / JSON `1.0` / SARIF `2.1.0` renderers, and `SKIPPED_EMPTY` handling validated against `Grafana 8.3.4`/`8.3.5`, `Directus 10.13.1`, and `Gitea 1.25.4` (`0%` `CONFIRMED` FPR and `0.00%` `unverified_ratio`).
