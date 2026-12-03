@@ -7,6 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased] - v0.2.0
 
 ### Added
+- **Composite GitHub Action, Native Fuzz Suite & 120-Route Scale Benchmark (`action.yml`, `internal/*/fuzz_test.go`, `internal/executor/scale_test.go`):**
+  - Added root [`action.yml`](action.yml) composite GitHub Action with SHA-256 checksum verification (`checksums.txt`) or `version: "source"` builds, SARIF `--sarif-min-severity` integration, and structured outputs (`exit-code`, `sarif-path`, `confirmed-count`), documented in [`docs/guides/github-actions-ci.md`](docs/guides/github-actions-ci.md).
+  - Added native Go fuzz tests `FuzzParseReader`, `FuzzFlattenJSON`, `FuzzNormalizeTemplate`, and `FuzzEvaluateProbe` (enforcing zero raw canary leaks).
+  - Added 120-route concurrent stress benchmark (`TestScale_120Routes_ZeroFPR_And_ThreeRealVulns`) with deterministic `5-25ms` server jitter covering `TD001`, Hybrid-Swap, and `TD006` at `0%` FPR, and fixed `executor.Run` idle transport connection cleanup (`client.CloseIdleConnections()`).
+- **Documentation:** Updated [`README.md`](README.md) with the `v0.1.0` vs `v0.2.0` comparison matrix, complete CLI/guide navigation index, and updated [`docs/design/04-benchmark-plan.md`](docs/design/04-benchmark-plan.md).
 - **Write-Side `TD006` FK-Injection, Sub-Actions & Async `202` Polling (`internal/config`, `internal/auth`, `internal/align`, `internal/oracle`, `internal/executor`):**
   - Added `TD006` (`BOLA_FK_INJECTION`, `CWE-639`, `C4_CAUSAL_FK_INJECTION`) to detect ownership/foreign-key reassignment on `PUT`/`PATCH`/sub-action mutations against `R_B`, with automatic identity ID extraction from `verify_url` and custom field opt-in via `mutations.fk_fields`.
   - Added Sub-Action Parent Match (`POST`/`PUT`/`PATCH`/`DELETE` `/<id>/<action>` paired with `GET /<id>`) with volatile-field double-read subtraction while preserving collection `POST` exclusion.

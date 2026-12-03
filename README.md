@@ -1,20 +1,20 @@
 # tenantdiff
 
-`tenantdiff` is a single-binary, stateless Go CLI for CI/CD that deterministically detects multi-tenant API authorization isolation regressions (**BOLA/IDOR**, partial field leakage, unauthenticated access, **BFLA**, and opt-in `PUT`/`PATCH`/`DELETE` write BOLA) against live HTTP JSON APIs.
+`tenantdiff` is a single-binary, stateless Go CLI for CI/CD that deterministically detects multi-tenant API authorization isolation regressions (**BOLA/IDOR**, partial field leakage, unauthenticated access, **BFLA**, and opt-in write BOLA + `TD006` FK/ownership reassignment) against live HTTP JSON APIs.
 
 ---
 
 ## Positioning: What It Solves and When Not to Use It
 
 ### What `tenantdiff` solves
-- **Authorization coverage drift in CI:** automatically replays functional API traces recorded from your existing integration/E2E suite across peer tenants, lower-privileged roles, and unauthenticated requests.
-- **Partial field leakage & silent regressions:** detects responses that return `200 OK` while leaking another tenant's records, nested fields, or metadata (`TD001`–`TD003`), cross-role BFLA exposure (`TD004`), or broken ownership enforcement on paired writes/deletes (`TD005`).
+- **Authorization coverage drift in CI:** automatically replays functional API traces recorded via `tenantdiff record`, imported from browser/Playwright/mitmproxy archives via `tenantdiff import-har`, or emitted from in-process test suites across peer tenants, lower-privileged roles, and unauthenticated requests.
+- **Partial field leakage & silent regressions:** detects responses that return `200 OK` while leaking another tenant's records, nested fields, or metadata (`TD001`–`TD003`), cross-role BFLA exposure (`TD004`), broken ownership enforcement on paired `PUT`/`PATCH`/`DELETE`/sub-action writes (`TD005`), and ownership/foreign-key reassignment on `R_B` (`TD006`).
 - **Deterministic verdicts without opaque heuristics:** uses explicit canaries (`C1`), Twin-Trace cross-tenant exclusivity (`C2`), declared admin routes (`C3`), and causal read-back (`C4` opt-in), with a 100% closed coverage balance.
 
 ### When NOT to use `tenantdiff`
 - **Not a replacement for unit/policy tests** on authorization middleware or RBAC rules.
 - **Not a replacement for database-level tenant isolation** (Row-Level Security, tenant-scoped SQL/ORM filters).
-- **Not a general-purpose DAST/fuzzer** and **not** a GraphQL, gRPC, WebSocket, or HTML-form CSRF scanner in `v0.1` (`application/json` / `*+json` HTTP/1.1 REST APIs only).
+- **Not a general-purpose DAST/fuzzer** and **not** a GraphQL, gRPC, WebSocket, or HTML-form CSRF scanner (`application/json` / `*+json` HTTP/1.1 REST APIs only).
 - **Requires a live ephemeral target and real credentials:** `tenantdiff` replays HTTP requests directly; transactional per-test rollbacks (`BEGIN ... ROLLBACK`) or mocked auth bypasses break replay.
 
 ---
@@ -66,26 +66,33 @@ policy:
   max_inconclusive_ratio: 0.20
 ```
 
-### 3. Record functional traffic (`tenantdiff record`)
+### 3. Record or import functional traffic (`record` / `import-har`)
 
-Start the passive localhost HTTP/1.1 proxy in front of your running app and run your existing E2E tests through `127.0.0.1:8081` (secret headers are stripped in RAM before writing disk lines with `0600` permissions):
+Start the passive localhost HTTP/1.1 proxy in front of your running app and run your existing E2E tests through `127.0.0.1:8081`, **or** convert an existing browser/Playwright HAR 1.2 recording (secret headers and binary assets are stripped in RAM before writing disk lines with `0600` permissions):
 
 ```bash
-# Terminal 1: record Tenant A traffic (and repeat for trace_b.jsonl as Tenant B)
+# Option A: live reverse proxy (supports --upstream, --listen, --out, --actor, --unsafe-bind, --rewrite-host, --upstream-insecure-tls, --append)
 tenantdiff record \
   --upstream http://127.0.0.1:8080 \
   --listen 127.0.0.1:8081 \
   --out trace_a.jsonl \
   --actor tenant_a
+
+# Option B: import HAR 1.2 archive (supports --target-host, --include-host, --actor-header, --actor-host-map, --include-non2xx, --summary-json)
+tenantdiff import-har \
+  --in session_a.har \
+  --out trace_a.jsonl \
+  --actor tenant_a \
+  --target-host api.example.test
 ```
 
-### 4. Run the differential check (`tenantdiff check`)
+### 4. Run checks and manage baselines (`check` / `baseline`)
 
 ```bash
 export TENANT_A_TOKEN="eyJ..."
 export TENANT_B_TOKEN="eyJ..."
 
-# Read-only PR gate (terminal + optional SARIF 2.1.0 output)
+# Read-only PR gate (terminal or JSON report)
 tenantdiff check \
   --config tenantdiff.yaml \
   --trace-a trace_a.jsonl \
@@ -93,14 +100,31 @@ tenantdiff check \
   --profile pr-gate \
   --format terminal
 
-# SARIF 2.1.0 for GitHub Code Scanning
+# SARIF 2.1.0 for GitHub Code Scanning (defaults to --sarif-min-severity confirmed)
 tenantdiff check \
   --config tenantdiff.yaml \
   --trace-a trace_a.jsonl \
   --trace-b trace_b.jsonl \
   --format sarif \
+  --sarif-min-severity confirmed \
   --out tenantdiff.sarif
+
+# Experimental mutations (PUT/PATCH/DELETE, POST sub-actions, TD006 FK-injection, 202 polling)
+tenantdiff check \
+  --config tenantdiff.yaml \
+  --trace-a trace_a.jsonl \
+  --trace-b trace_b.jsonl \
+  --profile nightly-deep \
+  --allow-mutations \
+  --async-wait 2s
+
+# Manage field-sensitive baselines (init / verify / prune)
+tenantdiff baseline init --from report.json --out tenantdiff.baseline.json --reason "accepted-shared-endpoint"
+tenantdiff baseline verify --baseline tenantdiff.baseline.json --from new_report.json
+tenantdiff baseline prune --baseline tenantdiff.baseline.json --from new_report.json --out tenantdiff.baseline.json
 ```
+
+Other `check` flags: `--baseline`, `--max-inconclusive`, `--allow-unverified-auth`, `--base-url`, `--workers`, `--budget`, `--strict`, `--insecure-tls`. For `baseline init`, add `--include-suspected` to suppress `SUSPECTED` entries as well. Run `tenantdiff version` for build metadata.
 
 ---
 
@@ -146,7 +170,7 @@ unverified_ratio  = (Inconclusive + SkippedBudget) / (Evaluated + Inconclusive +
 
 | Status | Rule / Meaning | In `unverified_ratio`? |
 | :--- | :--- | :--- |
-| **`CONFIRMED`** | Deterministic proof: `C1_CANARY` (declared canary hit), `C2_TWIN_EXCLUSIVE` (Twin-Trace exclusive non-prose transfer), `C3_ADMIN_ONLY` (declared `admin_only` BFLA), or `C4_CAUSAL_WRITE` (verified read-back state change with `--allow-mutations`). Rules: `TD001` `BOLA_READ` (CWE-639), `TD002` `BOLA_PARTIAL_LEAK` (CWE-200), `TD003` `BOLA_UNAUTH` (CWE-862), `TD004` `BFLA_ACTION` (CWE-863), `TD005` `BOLA_MUTATION` (CWE-639). | Denominator (`Evaluated`) |
+| **`CONFIRMED`** | Deterministic proof: `C1_CANARY` (declared canary hit), `C2_TWIN_EXCLUSIVE` (Twin-Trace exclusive non-prose transfer), `C3_ADMIN_ONLY` (declared `admin_only` BFLA), `C4_CAUSAL_WRITE` (verified read-back state change with `--allow-mutations`), or `C4_CAUSAL_FK_INJECTION` (`TD006` ownership/FK reassignment). Rules: `TD001` `BOLA_READ` (CWE-639), `TD002` `BOLA_PARTIAL_LEAK` (CWE-200), `TD003` `BOLA_UNAUTH` (CWE-862), `TD004` `BFLA_ACTION` (CWE-863), `TD005` `BOLA_MUTATION` (CWE-639), `TD006` `BOLA_FK_INJECTION` (CWE-639). | Denominator (`Evaluated`) |
 | **`SUSPECTED`** | Non-confirmed overlap (e.g., `C2` high-entropy prose downgraded, `lane3-no-canary`, weak overlap, or `total_count` metadata leak). Non-blocking warning (`warning` in SARIF). | Denominator (`Evaluated`) |
 | **`PASS`** | Live owner `2xx`, explicit `401`/`403`/`404`/`410`, redirect/HTML auth wall, soft error, `own-resource-collision`, or mutation silent-ignore / verified `R_B` control probe deny. | Denominator (`Evaluated`) |
 | **`BASELINED`** | Matches an exact field-sensitive `tdv1:` entry in `tenantdiff.baseline.json`. | Denominator (`Evaluated`) |
@@ -167,15 +191,31 @@ unverified_ratio  = (Inconclusive + SkippedBudget) / (Evaluated + Inconclusive +
 
 ---
 
-## Scope: `v0.1` vs `v0.2+`
+## Capabilities: `v0.1.0` vs `v0.2.0` (`dev/v0.2`)
 
-| Capability | `v0.1.0` | Deferred to `v0.2+` |
+| Capability | `v0.1.0` | `v0.2.0` (`dev/v0.2`) |
 | :--- | :--- | :--- |
-| **Trace Ingestion** | Passive localhost HTTP/1.1 proxy (`record`) + public `trace.jsonl` v1.0 schema | HAR `1.2` converter, OpenAPI spec ingestion |
-| **Authentication** | Static env headers + 1-shot pre-run `acquire` + mid-run Auth Circuit Breaker | Mid-flight `refresh`/`sign`, per-request CSRF/HMAC hooks, stateful cookie jar |
-| **Mutations** | `PUT`/`PATCH`/`DELETE` exact-URL `GET`-paired (`--allow-mutations`, no `R_A` restore) | `POST` writes, owner-reassignment body injection, best-effort restore |
-| **Outputs & Baseline** | Terminal, JSON `1.0`, SARIF `2.1.0`, exact field-sensitive `tdv1:` baseline lookup | `baseline prune` / `expires_at` / stale baseline expiry |
-| **Protocols** | HTTP/1.1 `application/json` & `*+json` | GraphQL, gRPC, WebSockets, SSE |
+| **Trace Ingestion** | Passive localhost HTTP/1.1 proxy (`record`) + public `trace.jsonl` v1.0 schema | Added `tenantdiff import-har` (`HAR 1.2` converter with preventive RAM redaction & host/actor filtering) |
+| **Authentication & Sessions** | Static `auth.env` + 1-shot pre-run `acquire` (`Client.Jar = nil`) + Auth Circuit Breaker | Added `auth.refresh` (Single-Flight Mutex + Epoch versioning), per-actor `session_mode: cookie_jar`, `auth.csrf` propagation, `IdentityIDs` extraction on `verify_url` |
+| **Mutations & Oracle** | `PUT`/`PATCH`/`DELETE` exact-URL `GET`-paired (`--allow-mutations`), `TD001`–`TD005` | Added `TD006` FK/ownership reassignment (`C4_CAUSAL_FK_INJECTION`, `mutations.fk_fields`), Sub-Action Parent Match (`POST`), bounded `202` async polling (`--async-wait`) |
+| **Outputs, CI & Baseline** | Terminal, JSON `1.0`, SARIF `2.1.0`, exact field-sensitive `tdv1:` baseline lookup | Added `--sarif-min-severity` (`confirmed`/`suspected`), `baseline init`/`verify`/`prune`, Composite GitHub Action ([`action.yml`](action.yml)) |
+| **Protocols & Deferred Work** | HTTP/1.1 `application/json` & `*+json` | OpenAPI ingestion, GraphQL, gRPC, `R_A` restore, and `expires_at` remain deferred post-`v0.2` |
+
+---
+
+## Documentation & Operational Guides
+
+- **Operational Guides:**
+  - [HAR 1.2 Ingestion Workflow](docs/guides/har-workflow.md)
+  - [Stateful Authentication, Refresh & CSRF Sessions](docs/guides/auth-and-sessions.md)
+  - [Experimental Mutations (`TD006`) & Baseline Lifecycle](docs/guides/mutations-and-baseline.md)
+  - [GitHub Actions CI & SARIF 2.1.0 Setup](docs/guides/github-actions-ci.md)
+- **Architecture & Contracts:**
+  - [Component Architecture & State Machine](docs/design/01-system-dataflow.md)
+  - [Contracts & Schemas (`tenantdiff.yaml`, `trace.jsonl`, Baseline, SARIF)](docs/design/02-contracts-and-schemas.md)
+  - [Differential Oracle & Mutation Spec](docs/design/03-detection-oracle.md)
+  - [v0.2 Engine Architecture](docs/design/06-v02-architecture.md) and [ADR-006](docs/adr/ADR-006-v02-engine-expansion.md)
+  - [Benchmark Plan & Methodology](docs/design/04-benchmark-plan.md)
 
 ---
 

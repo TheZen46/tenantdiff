@@ -78,6 +78,7 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 	client := opts.Client
 	if client == nil {
 		client = auth.NewStaticHTTPClient(10*time.Second, opts.InsecureTLS)
+		defer client.CloseIdleConnections()
 	}
 	// Defensive enforcement: never follow redirects or keep cookies across probes.
 	client.Jar = nil

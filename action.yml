@@ -1,0 +1,177 @@
+name: 'tenantdiff Security Check'
+description: 'Deterministic multi-tenant authorization isolation (BOLA/IDOR, BFLA, partial leaks, TD006 FK-injection) with SARIF 2.1.0 output.'
+author: 'tenantdiff contributors'
+
+branding:
+  icon: 'shield'
+  color: 'blue'
+
+inputs:
+  version:
+    description: 'Release tag to download (e.g. v0.1.0) or "source" to build from the action checkout.'
+    required: false
+    default: 'v0.1.0'
+  config:
+    description: 'Path to tenantdiff.yaml configuration file.'
+    required: false
+    default: 'tenantdiff.yaml'
+  trace-a:
+    description: 'Path to primary source actor trace.jsonl file.'
+    required: true
+  trace-b:
+    description: 'Optional path to peer actor trace.jsonl file (enables Twin-Trace and Hybrid-Swap).'
+    required: false
+    default: ''
+  profile:
+    description: 'Execution profile: pr-gate or nightly-deep.'
+    required: false
+    default: 'pr-gate'
+  baseline:
+    description: 'Optional path to tenantdiff.baseline.json suppression file.'
+    required: false
+    default: ''
+  sarif-out:
+    description: 'Output SARIF 2.1.0 file path (leave empty to skip SARIF rendering).'
+    required: false
+    default: 'tenantdiff.sarif'
+  sarif-min-severity:
+    description: 'Minimum SARIF severity for v0.2+ (confirmed or suspected).'
+    required: false
+    default: 'confirmed'
+  allow-mutations:
+    description: 'Enable experimental GET-paired mutation and TD006 FK-injection probes (true/false).'
+    required: false
+    default: 'false'
+  extra-args:
+    description: 'Optional whitespace-separated extra CLI arguments passed to tenantdiff check.'
+    required: false
+    default: ''
+
+outputs:
+  exit-code:
+    description: 'Deterministic tenantdiff check exit code (0=PASS, 1=CONFIRMED vulnerability, 2=Integrity/Config/Auth error).'
+    value: ${{ steps.run.outputs.exit-code }}
+  sarif-path:
+    description: 'Path to generated SARIF 2.1.0 report if sarif-out was configured.'
+    value: ${{ steps.run.outputs.sarif-path }}
+  confirmed-count:
+    description: 'Total number of CONFIRMED findings reported by tenantdiff check.'
+    value: ${{ steps.run.outputs.confirmed-count }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install or build tenantdiff with SHA-256 verification
+      id: install
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        BIN_DIR="${RUNNER_TEMP}/tenantdiff-bin"
+        mkdir -p "${BIN_DIR}"
+
+        if [ "${INPUT_VERSION}" = "source" ]; then
+          if ! command -v go >/dev/null 2>&1; then
+            echo "::error::version=source requires Go installed in PATH"
+            exit 2
+          fi
+          CGO_ENABLED=0 go build -C "${GITHUB_ACTION_PATH}" -trimpath -o "${BIN_DIR}/tenantdiff" ./cmd/tenantdiff
+          echo "bin=${BIN_DIR}/tenantdiff" >> "${GITHUB_OUTPUT}"
+          exit 0
+        fi
+
+        case "$(uname -s)" in
+          Linux)  OS="linux" ;;
+          Darwin) OS="darwin" ;;
+          *)      echo "::error::Unsupported runner OS $(uname -s) (use Linux/macOS or version=source)"; exit 2 ;;
+        esac
+        case "$(uname -m)" in
+          x86_64|amd64)  ARCH="amd64" ;;
+          aarch64|arm64) ARCH="arm64" ;;
+          *)             echo "::error::Unsupported architecture $(uname -m)"; exit 2 ;;
+        esac
+
+        ARCHIVE="tenantdiff_${INPUT_VERSION}_${OS}_${ARCH}.tar.gz"
+        BASE_URL="https://github.com/TheZen46/tenantdiff/releases/download/${INPUT_VERSION}"
+        WORK_DL="${RUNNER_TEMP}/tenantdiff-dl"
+        mkdir -p "${WORK_DL}"
+
+        curl -fsSL "${BASE_URL}/checksums.txt" -o "${WORK_DL}/checksums.txt"
+        curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${WORK_DL}/${ARCHIVE}"
+        (cd "${WORK_DL}" && grep -F "  ${ARCHIVE}" checksums.txt | sha256sum -c -)
+
+        tar -C "${WORK_DL}" -xzf "${WORK_DL}/${ARCHIVE}"
+        cp "${WORK_DL}/tenantdiff_${INPUT_VERSION}_${OS}_${ARCH}/tenantdiff" "${BIN_DIR}/tenantdiff"
+        chmod +x "${BIN_DIR}/tenantdiff"
+        echo "bin=${BIN_DIR}/tenantdiff" >> "${GITHUB_OUTPUT}"
+
+    - name: Run tenantdiff check
+      id: run
+      shell: bash
+      env:
+        TD_BIN: ${{ steps.install.outputs.bin }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_TRACE_A: ${{ inputs.trace-a }}
+        INPUT_TRACE_B: ${{ inputs.trace-b }}
+        INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_SARIF_OUT: ${{ inputs.sarif-out }}
+        INPUT_SARIF_MIN_SEVERITY: ${{ inputs.sarif-min-severity }}
+        INPUT_ALLOW_MUTATIONS: ${{ inputs.allow-mutations }}
+        INPUT_EXTRA_ARGS: ${{ inputs.extra-args }}
+      run: |
+        set -euo pipefail
+        ARGS=(check --config "${INPUT_CONFIG}" --trace-a "${INPUT_TRACE_A}" --profile "${INPUT_PROFILE}")
+        if [ -n "${INPUT_TRACE_B}" ]; then
+          ARGS+=(--trace-b "${INPUT_TRACE_B}")
+        fi
+        if [ -n "${INPUT_BASELINE}" ]; then
+          ARGS+=(--baseline "${INPUT_BASELINE}")
+        fi
+        if [ "${INPUT_ALLOW_MUTATIONS}" = "true" ]; then
+          ARGS+=(--allow-mutations)
+        fi
+        if [ -n "${INPUT_EXTRA_ARGS}" ]; then
+          read -r -a EXTRA_ARR <<< "${INPUT_EXTRA_ARGS}"
+          ARGS+=("${EXTRA_ARR[@]}")
+        fi
+
+        CONFIRMED="0"
+        SARIF_RES=""
+
+        if [ -n "${INPUT_SARIF_OUT}" ]; then
+          SARIF_ARGS=("${ARGS[@]}" --format sarif --out "${INPUT_SARIF_OUT}")
+          if [ "${INPUT_VERSION}" = "source" ] || [[ "${INPUT_VERSION}" != v0.1.* ]]; then
+            if [ -n "${INPUT_SARIF_MIN_SEVERITY}" ]; then
+              SARIF_ARGS+=(--sarif-min-severity "${INPUT_SARIF_MIN_SEVERITY}")
+            fi
+          fi
+          set +e
+          "${TD_BIN}" "${SARIF_ARGS[@]}"
+          EXIT_CODE=$?
+          set -e
+          if [ -f "${INPUT_SARIF_OUT}" ]; then
+            SARIF_RES="${INPUT_SARIF_OUT}"
+            if command -v python3 >/dev/null 2>&1; then
+              CONFIRMED=$(python3 -c 'import json,sys; doc=json.load(open(sys.argv[1])); res=(doc.get("runs") or [{}])[0].get("results",[]); errs=[r for r in res if r.get("level")=="error"]; print(len(errs))' "${INPUT_SARIF_OUT}" 2>/dev/null || echo "0")
+              python3 -c 'import json,sys; doc=json.load(open(sys.argv[1])); res=(doc.get("runs") or [{}])[0].get("results",[]); print(f"tenantdiff sarif summary: results={len(res)} confirmed_errors={sum(1 for r in res if r.get(\"level\")==\"error\")}")' "${INPUT_SARIF_OUT}" || true
+            fi
+          fi
+        else
+          JSON_OUT="${RUNNER_TEMP}/tenantdiff-result.json"
+          set +e
+          "${TD_BIN}" "${ARGS[@]}" --format json --out "${JSON_OUT}"
+          EXIT_CODE=$?
+          set -e
+          if [ -s "${JSON_OUT}" ] && command -v python3 >/dev/null 2>&1; then
+            CONFIRMED=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("result",{}).get("balance",{}).get("confirmed",0))' "${JSON_OUT}" 2>/dev/null || echo "0")
+            python3 -c 'import json,sys; b=json.load(open(sys.argv[1])).get("result",{}).get("balance",{}); print(f"tenantdiff json summary: evaluated={b.get(\"evaluated\",0)} confirmed={b.get(\"confirmed\",0)} suspected={b.get(\"suspected\",0)} pass={b.get(\"pass\",0)}")' "${JSON_OUT}" || true
+          fi
+        fi
+
+        echo "exit-code=${EXIT_CODE}" >> "${GITHUB_OUTPUT}"
+        echo "sarif-path=${SARIF_RES}" >> "${GITHUB_OUTPUT}"
+        echo "confirmed-count=${CONFIRMED}" >> "${GITHUB_OUTPUT}"
+        exit "${EXIT_CODE}"

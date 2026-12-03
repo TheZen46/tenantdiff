@@ -79,8 +79,10 @@ flowchart LR
 | 5. Canary Audit: **`0` canary dichiarati MA `Trace_B` presente (Twin-Trace puro)** | **`exit 0` (o `1` se trova BOLA)** | **NON blocca il run** (Correzione ADR-003 #1 garantita) |
 | 6. Auth/Harness Collapse (`token A` revocato -> `unverified_ratio > 20%` o `E_eval == 0`; assenza `verify_url` senza `Trace_B`; `Secret-Tripwire` su `trace.jsonl`) | **`exit 2`** | Anti-falso-verde e sicurezza credenziali |
 
-### 4.3 Roadmap Tier-2 Post-v0.1 (Multi-Container / Nightly / v0.2)
-- **Directus `CVE-2024-6534`:** validazione del supporto v0.2 a *owner reassignment* / body FK-injection su risorsa propria (`PATCH /presets/{id_B}` con `user: id_A`).
-- **Plane** (Django + Postgres + Redis + MinIO, **`CVE-2026-27705`** `PATCH` asset cross-workspace): validazione stack multi-servizio e **Presigned URL Hijack** (v0.2+).
-- **Mattermost** (Go + Postgres, **`CVE-2026-18476`** incoming webhook cross-team): side-effect cross-team persistenti (v0.2+).
-- **Outline** (Node + Postgres + Redis, **`CVE-2026-41649`** `shares.create` IDOR): nuovo **Holdout Blind vergine per v0.2** `[ASSUNZIONE NON VERIFICATA]`.
+### 4.3 Roadmap Tier-2 e Risultati Benchmark `v0.2.0`
+- **Directus `CVE-2024-6534` (`GHSA-3fff-gqw3-vj86`):** validazione reale Docker black-box su `directus/directus:10.13.0` (vulnerabile; `<= 10.13.1` affetto secondo GHSA-3fff-gqw3-vj86) vs `directus/directus:10.13.2` (patched) per verificare il rilevamento `CONFIRMED TD006 (C4_CAUSAL_FK_INJECTION)` su *ownership reassignment* (`PATCH /presets/{id_B}` con `"user": "<id_A>"`) e `0%` FPR sulla versione fixata (`tenantdiff-benchmarks`).
+- **Stress Test 120 Rotte (`internal/executor/scale_test.go`):** validazione in-process su `120` rotte uniche concorrenti (`8` worker, jitter deterministico `5-25ms` per richiesta, mix di rotte isolate, condivise, `/me`, `SKIPPED_EMPTY`, soft-deny `ok:false`, `policy.shared_endpoints`, burst `429` isolati, più `2x TD001` e `1x TD006`), target `< 90s` e zero goroutine leak.
+- **Target Futuri Post-`v0.2`:**
+  - **Plane** (Django + Postgres + Redis + MinIO, `CVE-2026-27705` `PATCH` asset cross-workspace): validazione stack multi-servizio e **Presigned URL Hijack**.
+  - **Mattermost** (Go + Postgres, `CVE-2026-18476` incoming webhook cross-team): side-effect cross-team persistenti.
+  - **Outline** (Node + Postgres + Redis, `CVE-2026-41649` `shares.create` IDOR): nuovo **Holdout Blind**.
