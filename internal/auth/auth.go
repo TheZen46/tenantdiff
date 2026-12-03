@@ -154,7 +154,11 @@ func ResolveAll(ctx context.Context, cfg *config.Config, opts ResolveOptions) (m
 			}
 			out[id] = &Credentials{ActorID: id, Headers: headers, HostOverride: hostFromActor(actor)}
 		} else if len(actor.Auth.Acquire) > 0 {
-			creds, err := resolveAcquireActor(ctx, id, actor, targetURL, opts.BaseEnv)
+			targetForActor := targetURL
+			if actor.BaseURL != "" {
+				targetForActor = actor.BaseURL
+			}
+			creds, err := resolveAcquireActor(ctx, id, actor, targetForActor, opts.BaseEnv)
 			if err != nil {
 				return nil, err
 			}
@@ -165,29 +169,32 @@ func ResolveAll(ctx context.Context, cfg *config.Config, opts ResolveOptions) (m
 }
 
 func resolveAcquireActor(ctx context.Context, actorID string, actor config.ActorConfig, targetURL string, baseEnv []string) (*Credentials, error) {
-	sec := actor.Auth.AcquireTimeoutSeconds
-	if sec <= 0 {
-		sec = config.DefaultAcquireTimeoutSec
+	return execCredentialHook(ctx, "acquire", actor.Auth.Acquire, actor.Auth.AcquireTimeoutSeconds, actorID, targetURL, hostFromActor(actor), baseEnv)
+}
+
+func execCredentialHook(ctx context.Context, op string, argv []string, timeoutSec int, actorID, targetURL, hostOverride string, baseEnv []string) (*Credentials, error) {
+	if len(argv) == 0 {
+		return nil, &AuthError{ErrCodeAcquireFailed, actorID, op + " command is not configured"}
 	}
-	runCtx, cancel := context.WithTimeout(ctx, time.Duration(sec)*time.Second)
+	if timeoutSec <= 0 {
+		timeoutSec = config.DefaultAcquireTimeoutSec
+	}
+	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
-	if actor.BaseURL != "" {
-		targetURL = actor.BaseURL
-	}
 	env := append([]string(nil), baseEnv...)
 	if len(env) == 0 {
 		env = os.Environ()
 	}
-	stdinBytes, err := json.Marshal(acquireInput{acquireSchemaVersion, "acquire", actorID, targetURL, hostFromActor(actor)})
+	stdinBytes, err := json.Marshal(acquireInput{acquireSchemaVersion, op, actorID, targetURL, hostOverride})
 	if err != nil {
 		return nil, &AuthError{ErrCodeAcquireFailed, actorID, err.Error()}
 	}
-	cmd := exec.CommandContext(runCtx, actor.Auth.Acquire[0], actor.Auth.Acquire[1:]...)
+	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
 	cmd.Env, cmd.Stdin = append(env, "TENANTDIFF_ACTOR_SLOT="+actorID, "TENANTDIFF_TARGET="+targetURL), bytes.NewReader(append(stdinBytes, '\n'))
 	stdoutBuf, stderrBuf := &cappedBuffer{max: maxAcquireStdout + 1}, &cappedBuffer{max: maxAcquireStderr}
 	cmd.Stdout, cmd.Stderr = stdoutBuf, stderrBuf
 	if runErr := cmd.Run(); errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-		return nil, &AuthError{ErrCodeAcquireTimeout, actorID, fmt.Sprintf("acquire timed out after %ds", sec)}
+		return nil, &AuthError{ErrCodeAcquireTimeout, actorID, fmt.Sprintf("%s timed out after %ds", op, timeoutSec)}
 	} else if runErr != nil {
 		msg := strings.TrimSpace(stderrBuf.buf.String())
 		if msg == "" {
@@ -196,13 +203,13 @@ func resolveAcquireActor(ctx context.Context, actorID string, actor config.Actor
 		return nil, &AuthError{ErrCodeAcquireFailed, actorID, msg}
 	}
 	if stdoutBuf.buf.Len() > maxAcquireStdout {
-		return nil, &AuthError{ErrCodeAcquireInvalidOutput, actorID, fmt.Sprintf("acquire stdout exceeded %d bytes", maxAcquireStdout)}
+		return nil, &AuthError{ErrCodeAcquireInvalidOutput, actorID, fmt.Sprintf("%s stdout exceeded %d bytes", op, maxAcquireStdout)}
 	}
 	var out acquireOutput
 	dec := json.NewDecoder(bytes.NewReader(stdoutBuf.buf.Bytes()))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&out); err != nil || out.SchemaVersion != acquireSchemaVersion {
-		return nil, &AuthError{ErrCodeAcquireInvalidOutput, actorID, fmt.Sprintf("invalid acquire JSON or schema_version %q", out.SchemaVersion)}
+		return nil, &AuthError{ErrCodeAcquireInvalidOutput, actorID, fmt.Sprintf("invalid %s JSON or schema_version %q", op, out.SchemaVersion)}
 	}
 	headers := make(map[string]string, len(out.Headers)+1)
 	for k, v := range out.Headers {
@@ -220,11 +227,11 @@ func resolveAcquireActor(ctx context.Context, actorID string, actor config.Actor
 		headers["Cookie"] = strings.Join(cookies, "; ")
 	}
 	if len(headers) == 0 {
-		return nil, &AuthError{ErrCodeAcquireEmptyCreds, actorID, "acquire output returned neither headers nor cookies"}
+		return nil, &AuthError{ErrCodeAcquireEmptyCreds, actorID, op + " output returned neither headers nor cookies"}
 	}
 	host := strings.TrimSpace(out.HostOverride)
 	if host == "" {
-		host = hostFromActor(actor)
+		host = hostOverride
 	}
 	return &Credentials{actorID, host, strings.TrimSpace(out.HealthcheckPath), headers}, nil
 }
@@ -245,6 +252,7 @@ func NewStaticHTTPClient(timeout time.Duration, insecureTLS bool) *http.Client {
 type PreflightOptions struct {
 	Config                         *config.Config
 	Credentials                    map[string]*Credentials
+	SessionManager                 *SessionManager
 	Client                         *http.Client
 	SourceActor, BaseURLOverride   string
 	ProbeActors                    []string
@@ -285,10 +293,10 @@ func RunPreflight(ctx context.Context, opts PreflightOptions) (*PreflightReport,
 		if id == "anonymous" {
 			continue
 		}
-		if opts.Credentials[id] == nil {
+		if opts.Credentials[id] == nil && opts.SessionManager == nil {
 			return nil, &AuthError{ErrCodePreflightAuthFailed, id, "missing resolved credentials"}
 		}
-		if id != opts.SourceActor && srcCreds != nil && srcCreds.Fingerprint() == opts.Credentials[id].Fingerprint() {
+		if id != opts.SourceActor && srcCreds != nil && opts.Credentials[id] != nil && srcCreds.Fingerprint() == opts.Credentials[id].Fingerprint() {
 			return nil, &AuthError{ErrCodeDuplicateIdentity, id, fmt.Sprintf("credentials match source actor %q", opts.SourceActor)}
 		}
 		vp := strings.TrimSpace(opts.Config.Actors[id].VerifyURL)
@@ -301,7 +309,7 @@ func RunPreflight(ctx context.Context, opts PreflightOptions) (*PreflightReport,
 		if vp == "" {
 			continue
 		}
-		hash, err := probeVerifyURL(ctx, client, opts.Config, id, opts.BaseURLOverride, vp, opts.Credentials[id])
+		hash, err := probeVerifyURL(ctx, client, opts.Config, id, opts.BaseURLOverride, vp, opts.Credentials[id], opts.SessionManager)
 		if err != nil {
 			return nil, err
 		}
@@ -318,7 +326,7 @@ func RunPreflight(ctx context.Context, opts PreflightOptions) (*PreflightReport,
 	return rep, nil
 }
 
-func probeVerifyURL(ctx context.Context, client *http.Client, cfg *config.Config, actorID, baseOverride, verifyPath string, creds *Credentials) (string, error) {
+func probeVerifyURL(ctx context.Context, client *http.Client, cfg *config.Config, actorID, baseOverride, verifyPath string, creds *Credentials, sm *SessionManager) (string, error) {
 	fail := func(msg string) (string, error) { return "", &AuthError{ErrCodePreflightAuthFailed, actorID, msg} }
 	baseURL := strings.TrimSpace(baseOverride)
 	if baseURL == "" {
@@ -330,12 +338,19 @@ func probeVerifyURL(ctx context.Context, client *http.Client, cfg *config.Config
 	if err != nil {
 		return fail(err.Error())
 	}
-	creds.Apply(req)
+	if sm != nil {
+		sm.Apply(actorID, req)
+	} else {
+		creds.Apply(req)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fail(err.Error())
 	}
 	defer resp.Body.Close()
+	if sm != nil {
+		sm.ObserveResponse(actorID, resp)
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPreflightBody))
 	if err != nil {
 		return fail(err.Error())

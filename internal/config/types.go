@@ -16,6 +16,8 @@ const (
 	DefaultMaxInconclusiveRatio = 0.20
 	DefaultAcquireTimeoutSec    = 15
 	MaxAcquireTimeoutSec        = 60
+	DefaultMaxRefreshes         = 3
+	MaxAllowedRefreshes         = 20
 	DefaultBaselinePath         = "tenantdiff.baseline.json"
 	DefaultActorRole            = "default"
 	MinCanaryLength             = 6
@@ -52,11 +54,23 @@ type ActorConfig struct {
 	VerifyURL string            `yaml:"verify_url"`
 }
 
-// AuthConfig configures v0.1 credential loading (static env or 1-shot pre-run acquire).
+// AuthConfig configures v0.1/v0.2 credential loading, mid-flight refresh, and session mode.
 type AuthConfig struct {
 	Env                   map[string]EnvHeaderSpec `yaml:"env"`
 	Acquire               []string                 `yaml:"acquire"`
 	AcquireTimeoutSeconds int                      `yaml:"acquire_timeout_seconds"`
+	Refresh               []string                 `yaml:"refresh"`
+	RefreshTimeoutSeconds int                      `yaml:"refresh_timeout_seconds"`
+	MaxRefreshes          int                      `yaml:"max_refreshes"`
+	SessionMode           string                   `yaml:"session_mode"`
+	CSRF                  *CSRFConfig              `yaml:"csrf"`
+}
+
+// CSRFConfig configures opt-in dynamic cookie-to-header CSRF propagation in cookie_jar mode.
+type CSRFConfig struct {
+	CookieName   string `yaml:"cookie_name"`
+	HeaderName   string `yaml:"header_name"`
+	BootstrapURL string `yaml:"bootstrap_url"`
 }
 
 // EnvHeaderSpec binds an HTTP header name to an environment variable and optional prefix.

@@ -46,8 +46,8 @@ Le principali cause di fallimento degli scanner traffic-based in CI sono tre: (1
 3. **HAR offline da browser e cookie jar stateful:** spostati a v0.2; app che ruotano cookie ad ogni hit non sono supportate in v0.1.
 4. **Refresh automatico di sessioni corte in `nightly-deep`:** sacrificato in v0.1 (`token_ttl` deve coprire la run); un `401` mid-run interrompe l'attore con `exit 2` anziché rinnovare la sessione.
 
-## Fuori Perimetro v0.1 (Rinviato a v0.2+)
-- Converter `HAR 1.2 -> trace.jsonl`.
-- Verbi Auth Hook `refresh` (con Single-Flight Mutex / Epoch Versioning) e `sign` (stdio JSON-RPC persistente per HMAC/SigV4/DPoP).
-- Cookie jar stateful mutabile durante il replay, blocco YAML `auth.csrf` double-submit e CSRF scraping DOM interattivo.
-- Cattura WebSocket, SSE, HTTP/2 cleartext (`h2c`), gRPC e MITM HTTPS.
+## Fuori Perimetro v0.1 (Stato in v0.2)
+- Converter `HAR 1.2 -> trace.jsonl`: **implementato in v0.2.0 (`internal/har`, `tenantdiff import-har`)**.
+- Hook `auth.refresh` con Single-Flight Mutex + Epoch Versioning: **implementato in v0.2.0 (`internal/auth.SessionManager`)**.
+- Modalità opt-in per-attore `session_mode: cookie_jar` e blocco `auth.csrf` (rotazione `Set-Cookie` -> header CSRF con `http.Client.Jar == nil`): **implementati in v0.2.0**.
+- Rimangono fuori perimetro v0.2: verbo `sign` persistente (HMAC/SigV4/DPoP), scraping CSRF da DOM HTML arbitrario, WebSocket, SSE, `h2c`, gRPC e MITM HTTPS.

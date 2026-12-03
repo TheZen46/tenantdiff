@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/TheZen46/tenantdiff/internal/align"
-	"github.com/TheZen46/tenantdiff/internal/auth"
 	"github.com/TheZen46/tenantdiff/internal/config"
 	"github.com/TheZen46/tenantdiff/internal/oracle"
 	"github.com/TheZen46/tenantdiff/internal/trace"
@@ -66,34 +65,31 @@ func pathDepth(routeTemplate string) int {
 
 func runMutationPhase(
 	ctx context.Context,
-	client *http.Client,
+	runner *probeRunner,
 	opts Options,
 	aligned align.Result,
 	indices []int,
 	sourceActor string,
-	creds map[string]*auth.Credentials,
-	breaker *auth.CircuitBreaker,
 	shortCircuit bool,
 	recordCanaries func([]string),
 	findings []oracle.Finding,
 ) {
 	for _, idx := range indices {
-		findings[idx] = runMutationGroup(ctx, client, opts, aligned.Groups, aligned.Groups[idx], sourceActor, creds, breaker, shortCircuit, recordCanaries)
+		findings[idx] = runMutationGroup(ctx, runner, opts, aligned.Groups, aligned.Groups[idx], sourceActor, shortCircuit, recordCanaries)
 	}
 }
 
 func runMutationGroup(
 	ctx context.Context,
-	client *http.Client,
+	runner *probeRunner,
 	opts Options,
 	allGroups []align.AlignedGroup,
 	g align.AlignedGroup,
 	sourceActor string,
-	creds map[string]*auth.Credentials,
-	breaker *auth.CircuitBreaker,
 	shortCircuit bool,
 	recordCanaries func([]string),
 ) oracle.Finding {
+	breaker := runner.breaker
 	if ctx.Err() != nil {
 		return skippedFinding(g, sourceActor, oracle.StatusSkippedBudget, "budget-exhausted")
 	}
@@ -116,7 +112,7 @@ func runMutationGroup(
 		RawQuery:    mp.ReadBack.URL.RawQuery,
 		Headers:     a1CtxHdrs,
 	}
-	sBefore := executeProbe(ctx, client, opts.Config, creds[sourceActor], sourceActor, opts.BaseURLOverride, readBackVec)
+	sBefore := runner.probe(ctx, sourceActor, readBackVec)
 	_ = breaker.RecordOutcome(ctx, sourceActor, sBefore.StatusCode, sBefore.Location, sBefore.ContentType, sBefore.RawBody)
 	if ctx.Err() != nil && sBefore.TransportError != "" {
 		return skippedFinding(g, sourceActor, oracle.StatusSkippedBudget, "budget-exhausted")
@@ -171,7 +167,7 @@ func runMutationGroup(
 		if len(payload.Body) > 0 {
 			ct = "application/json"
 		}
-		pSnap := executeHTTPProbe(ctx, client, opts.Config, creds[vec.ProbeActor], vec.ProbeActor, opts.BaseURLOverride, vec, payload.Body, ct, extraHdrs)
+		pSnap := runner.doHTTP(ctx, vec.ProbeActor, vec, payload.Body, ct, extraHdrs)
 		if vec.ProbeActor != "anonymous" {
 			_ = breaker.RecordOutcome(ctx, vec.ProbeActor, pSnap.StatusCode, pSnap.Location, pSnap.ContentType, pSnap.RawBody)
 		}
@@ -182,9 +178,9 @@ func runMutationGroup(
 		var ctrlSnap, sAfter *oracle.ProbeSnapshot
 		ctrlAttempted := false
 		if vec.ProbeActor != "anonymous" && (pSnap.StatusCode == 403 || pSnap.StatusCode == 419 || pSnap.StatusCode == 400 || pSnap.StatusCode == 422) {
-			ctrlSnap, ctrlAttempted = runSelfMutationControlProbe(ctx, client, opts, g, vec.ProbeActor, allGroups, creds, breaker, writeCanary)
+			ctrlSnap, ctrlAttempted = runSelfMutationControlProbe(ctx, runner, opts, g, vec.ProbeActor, allGroups, writeCanary)
 		} else if pSnap.StatusCode >= 200 && pSnap.StatusCode <= 299 && pSnap.StatusCode != 202 && !oracle.IsHTMLLoginWall(pSnap.ContentType, pSnap.RawBody) {
-			snap := executeProbe(ctx, client, opts.Config, creds[sourceActor], sourceActor, opts.BaseURLOverride, readBackVec)
+			snap := runner.probe(ctx, sourceActor, readBackVec)
 			_ = breaker.RecordOutcome(ctx, sourceActor, snap.StatusCode, snap.Location, snap.ContentType, snap.RawBody)
 			sAfter = &snap
 		}
@@ -219,15 +215,14 @@ func runMutationGroup(
 
 func runSelfMutationControlProbe(
 	ctx context.Context,
-	client *http.Client,
+	runner *probeRunner,
 	opts Options,
 	g align.AlignedGroup,
 	probeActor string,
 	allGroups []align.AlignedGroup,
-	creds map[string]*auth.Credentials,
-	breaker *auth.CircuitBreaker,
 	writeCanary string,
 ) (*oracle.ProbeSnapshot, bool) {
+	breaker := runner.breaker
 	ctrlMethod, mutRec, getRec := resolveRBControlTarget(g, probeActor, allGroups, opts.TraceB)
 	if ctrlMethod == "" || mutRec == nil {
 		return nil, false
@@ -242,7 +237,7 @@ func runSelfMutationControlProbe(
 	if getRec != nil {
 		getURL = getRec.URL
 	}
-	sBeforeB := executeProbe(ctx, client, opts.Config, creds[probeActor], probeActor, opts.BaseURLOverride, align.ProbeVector{
+	sBeforeB := runner.probe(ctx, probeActor, align.ProbeVector{
 		Method:      http.MethodGet,
 		Host:        bHost,
 		EscapedPath: getURL.EscapedPath,
@@ -266,7 +261,7 @@ func runSelfMutationControlProbe(
 	if sBeforeB.ETag != "" {
 		extraHdrs = map[string]string{"If-Match": sBeforeB.ETag}
 	}
-	snap := executeHTTPProbe(ctx, client, opts.Config, creds[probeActor], probeActor, opts.BaseURLOverride, align.ProbeVector{
+	snap := runner.doHTTP(ctx, probeActor, align.ProbeVector{
 		Method:      ctrlMethod,
 		Host:        bHost,
 		EscapedPath: mutRec.URL.EscapedPath,

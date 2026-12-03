@@ -9,6 +9,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -852,5 +855,220 @@ canaries:
 	})
 	if resTeardown.ExitCode != 2 || resTeardown.Balance.Inconclusive != 1 || resTeardown.Balance.SkippedEmpty != 0 {
 		t.Fatalf("expected exit 2 INCONCLUSIVE on 404 teardown, got exit=%d bal=%+v", resTeardown.ExitCode, resTeardown.Balance)
+	}
+}
+
+func TestHelperExecRefresh(t *testing.T) {
+	if os.Getenv("GO_WANT_EXEC_REFRESH") != "1" {
+		return
+	}
+	countFile := os.Getenv("EXEC_REFRESH_COUNT_FILE")
+	n := 1
+	if countFile != "" {
+		raw, _ := os.ReadFile(countFile)
+		n = len(raw) + 1
+		_ = os.WriteFile(countFile, append(raw, 'x'), 0o600)
+	}
+	if os.Getenv("EXEC_REFRESH_MODE") == "fail" {
+		os.Exit(4)
+	}
+	_, _ = io.WriteString(os.Stdout, `{"schema_version":"1.0","headers":{"Authorization":"Bearer fresh-tok-`+strconv.Itoa(n)+`"}}`)
+	os.Exit(0)
+}
+
+func TestScenario15_MidRunSingleFlightRefreshAndAuthBroken(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		authHdr := r.Header.Get("Authorization")
+		if r.URL.Path == "/api/me" {
+			if authHdr == "Bearer secret-token-a" {
+				_, _ = io.WriteString(w, `{"id":1}`)
+				return
+			}
+			if authHdr == "Bearer expired-tok-b" || authHdr == "Bearer fresh-tok-1" {
+				_, _ = io.WriteString(w, `{"id":2}`)
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if authHdr == "Bearer secret-token-a" {
+			_, _ = io.WriteString(w, `{"id":10,"secret":"canary-refresh-1"}`)
+			return
+		}
+		if authHdr != "Bearer fresh-tok-1" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	countFile := filepath.Join(dir, "ref.count")
+	cfg, err := config.ParseConfig([]byte(`
+schema_version: 1
+target: { base_url: ` + srv.URL + ` }
+actors:
+  tenant_a:
+    tenant: acme
+    verify_url: /api/me
+    auth: { env: { Authorization: { var: TOK_A } } }
+  tenant_b:
+    tenant: globex
+    verify_url: /api/me
+    auth:
+      env: { Authorization: { var: TOK_B } }
+      refresh: [` + strconv.Quote(exe) + `, "-test.run=^TestHelperExecRefresh$"]
+canaries:
+  tenant_a: ["canary-refresh-1"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var recsA []trace.Record
+	var recsB []trace.Record
+	for i := 1; i <= 6; i++ {
+		pathA := "/api/res" + strconv.Itoa(i) + "/10"
+		pathB := "/api/res" + strconv.Itoa(i) + "/20"
+		recsA = append(recsA, makeExecRecord(t, "tenant_a", pathA, `{"id":10,"secret":"canary-refresh-1"}`, i))
+		recsB = append(recsB, makeExecRecord(t, "tenant_b", pathB, `{"id":20,"secret":"globex"}`, i))
+	}
+
+	creds := map[string]*auth.Credentials{
+		"tenant_a": {ActorID: "tenant_a", Headers: map[string]string{"Authorization": "Bearer secret-token-a"}},
+		"tenant_b": {ActorID: "tenant_b", Headers: map[string]string{"Authorization": "Bearer expired-tok-b"}},
+	}
+	res := Run(context.Background(), Options{
+		Config:      cfg,
+		Credentials: creds,
+		Workers:     4,
+		BaseEnv:     append(os.Environ(), "GO_WANT_EXEC_REFRESH=1", "EXEC_REFRESH_COUNT_FILE="+countFile),
+		TraceA:      recsA,
+		TraceB:      recsB,
+	})
+	if res.ExitCode != 0 || res.Balance.Pass != 6 {
+		t.Fatalf("expected exit 0 with 6 PASS after single-flight refresh, got exit=%d bal=%+v errs=%+v", res.ExitCode, res.Balance, res.IntegrityErrors)
+	}
+	rawCnt, _ := os.ReadFile(countFile)
+	if len(rawCnt) != 1 {
+		t.Fatalf("expected refresh command called once under concurrency, called %d times", len(rawCnt))
+	}
+
+	// Failed refresh -> AUTH_BROKEN exit 2.
+	resFail := Run(context.Background(), Options{
+		Config:      cfg,
+		Credentials: creds,
+		Workers:     2,
+		BaseEnv:     append(os.Environ(), "GO_WANT_EXEC_REFRESH=1", "EXEC_REFRESH_MODE=fail"),
+		TraceA:      recsA,
+		TraceB:      recsB,
+	})
+	if resFail.ExitCode != 2 {
+		t.Fatalf("expected exit 2 AUTH_BROKEN when refresh fails, got %+v", resFail)
+	}
+}
+
+func TestScenario16_CookieJarCSRFCleanPass(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		cookieHdr := r.Header.Get("Cookie")
+		isA := strings.Contains(cookieHdr, "sid=sess-a")
+		isB := strings.Contains(cookieHdr, "sid=sess-b")
+		switch r.URL.Path {
+		case "/api/csrf":
+			if isA {
+				http.SetCookie(w, &http.Cookie{Name: "csrftoken", Value: "csrf-a-rot", Path: "/"})
+			} else if isB {
+				http.SetCookie(w, &http.Cookie{Name: "csrftoken", Value: "csrf-b-rot", Path: "/"})
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case "/api/me":
+			if isA {
+				_, _ = io.WriteString(w, `{"id":1}`)
+			} else if isB {
+				_, _ = io.WriteString(w, `{"id":2}`)
+			} else {
+				w.WriteHeader(http.StatusUnauthorized)
+			}
+		case "/api/docs/10":
+			if r.Method == http.MethodGet && isA {
+				_, _ = io.WriteString(w, `{"id":10,"title":"canary-csrf-doc"}`)
+				return
+			}
+			if r.Method == http.MethodPatch {
+				// CSRF check first (returns 403 if wrong CSRF), then Tenant AuthZ check (returns 403 for B -> R_B probe must pass!).
+				if !isB || r.Header.Get("X-CSRF-Token") != "csrf-b-rot" {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+		case "/api/docs/20":
+			if r.Method == http.MethodGet && isB {
+				_, _ = io.WriteString(w, `{"id":20,"title":"globex-doc"}`)
+				return
+			}
+			if r.Method == http.MethodPatch && isB && r.Header.Get("X-CSRF-Token") == "csrf-b-rot" {
+				_, _ = io.WriteString(w, `{"id":20,"title":"globex-updated"}`)
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cfg, err := config.ParseConfig([]byte(`
+schema_version: 1
+target: { base_url: ` + srv.URL + `, ephemeral: true }
+actors:
+  tenant_a:
+    tenant: acme
+    verify_url: /api/me
+    auth:
+      env: { Cookie: { var: C_A } }
+      session_mode: cookie_jar
+      csrf: { cookie_name: csrftoken, header_name: X-CSRF-Token, bootstrap_url: /api/csrf }
+  tenant_b:
+    tenant: globex
+    verify_url: /api/me
+    auth:
+      env: { Cookie: { var: C_B } }
+      session_mode: cookie_jar
+      csrf: { cookie_name: csrftoken, header_name: X-CSRF-Token, bootstrap_url: /api/csrf }
+canaries:
+  tenant_a: ["canary-csrf-doc"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := Run(context.Background(), Options{
+		Config:         cfg,
+		AllowMutations: true,
+		Profile:        "nightly-deep",
+		Credentials: map[string]*auth.Credentials{
+			"tenant_a": {ActorID: "tenant_a", Headers: map[string]string{"Cookie": "sid=sess-a"}},
+			"tenant_b": {ActorID: "tenant_b", Headers: map[string]string{"Cookie": "sid=sess-b"}},
+		},
+		TraceA: []trace.Record{
+			makeExecRecord(t, "tenant_a", "/api/docs/10", `{"id":10,"title":"canary-csrf-doc"}`, 1),
+			makeMutRecord(t, "tenant_a", http.MethodPatch, "/api/docs/10", 200, `{"title":"upd"}`, `{"id":10,"title":"upd"}`, 2),
+		},
+		TraceB: []trace.Record{
+			makeExecRecord(t, "tenant_b", "/api/docs/20", `{"id":20,"title":"globex-doc"}`, 1),
+			makeMutRecord(t, "tenant_b", http.MethodPatch, "/api/docs/20", 200, `{"title":"upd-b"}`, `{"id":20,"title":"upd-b"}`, 2),
+		},
+	})
+	if res.ExitCode != 0 || res.Balance.Pass != 2 || res.Balance.Inconclusive != 0 {
+		t.Fatalf("expected exit 0 PASS with cookie_jar CSRF control probe, got exit=%d bal=%+v errs=%+v", res.ExitCode, res.Balance, res.IntegrityErrors)
 	}
 }

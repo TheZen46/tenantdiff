@@ -28,12 +28,25 @@ var (
 	reNegHex  = regexp.MustCompile(`^[0-9a-fA-F]{8,}$`)
 )
 
-func executeProbe(ctx context.Context, client *http.Client, cfg *config.Config, creds *auth.Credentials, actorID, baseOverride string, vec align.ProbeVector) oracle.ProbeSnapshot {
-	return executeHTTPProbe(ctx, client, cfg, creds, actorID, baseOverride, vec, nil, "", nil)
+type probeRunner struct {
+	ctx          context.Context
+	client       *http.Client
+	cfg          *config.Config
+	sm           *auth.SessionManager
+	creds        map[string]*auth.Credentials
+	breaker      *auth.CircuitBreaker
+	baseOverride string
 }
 
-func executeHTTPProbe(ctx context.Context, client *http.Client, cfg *config.Config, creds *auth.Credentials, actorID, baseOverride string, vec align.ProbeVector, body []byte, contentType string, extraHeaders map[string]string) oracle.ProbeSnapshot {
-	targetURL, hostHeader, err := buildTargetURL(cfg, actorID, baseOverride, vec.Host, vec.EscapedPath, vec.RawQuery)
+func (pr *probeRunner) probe(ctx context.Context, actorID string, vec align.ProbeVector) oracle.ProbeSnapshot {
+	return pr.doHTTP(ctx, actorID, vec, nil, "", nil)
+}
+
+func (pr *probeRunner) doHTTP(ctx context.Context, actorID string, vec align.ProbeVector, body []byte, contentType string, extraHeaders map[string]string) oracle.ProbeSnapshot {
+	if ctx == nil {
+		ctx = pr.ctx
+	}
+	targetURL, hostHeader, err := buildTargetURL(pr.cfg, actorID, pr.baseOverride, vec.Host, vec.EscapedPath, vec.RawQuery)
 	if err != nil {
 		return oracle.ProbeSnapshot{TransportError: err.Error()}
 	}
@@ -41,65 +54,89 @@ func executeHTTPProbe(ctx context.Context, client *http.Client, cfg *config.Conf
 	if method == "" {
 		method = http.MethodGet
 	}
-	var bodyReader io.Reader
-	if len(body) > 0 {
-		bodyReader = bytes.NewReader(body)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, targetURL.String(), bodyReader)
-	if err != nil {
-		return oracle.ProbeSnapshot{TransportError: err.Error()}
-	}
 
-	if actorID != "anonymous" && creds != nil {
-		creds.Apply(req)
-	}
-	for k, v := range vec.Headers {
-		if !strings.EqualFold(k, "Host") {
-			req.Header.Set(k, v)
+	for attempt := 0; attempt < 2; attempt++ {
+		var bodyReader io.Reader
+		if len(body) > 0 {
+			bodyReader = bytes.NewReader(body)
 		}
-	}
-	for k, v := range extraHeaders {
-		if !strings.EqualFold(k, "Host") {
-			req.Header.Set(k, v)
+		req, err := http.NewRequestWithContext(ctx, method, targetURL.String(), bodyReader)
+		if err != nil {
+			return oracle.ProbeSnapshot{TransportError: err.Error()}
 		}
-	}
-	if len(body) > 0 {
-		ct := contentType
-		if ct == "" {
-			ct = "application/json"
-		}
-		req.Header.Set("Content-Type", ct)
-	}
-	if strings.TrimSpace(vec.Host) != "" {
-		req.Host = hostHeader
-	}
 
-	resp, err := client.Do(req)
-	if err != nil {
-		return oracle.ProbeSnapshot{TransportError: err.Error()}
-	}
-	defer resp.Body.Close()
-
-	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxProbeBodyBytes))
-	if readErr != nil {
-		return oracle.ProbeSnapshot{StatusCode: resp.StatusCode, TransportError: readErr.Error()}
-	}
-
-	ct := resp.Header.Get("Content-Type")
-	snap := oracle.ProbeSnapshot{
-		StatusCode:  resp.StatusCode,
-		Location:    resp.Header.Get("Location"),
-		ContentType: ct,
-		ETag:        resp.Header.Get("ETag"),
-		RawBody:     respBody,
-	}
-	if (ct == "" || trace.IsJSONContentType(ct)) && len(respBody) > 0 {
-		if leaves, flatErr := trace.FlattenJSON(respBody); flatErr == nil {
-			snap.Leaves = leaves
-			snap.ItemCount, snap.HasCollection = oracle.ComputeCardinality(respBody)
+		for k, v := range vec.Headers {
+			if !strings.EqualFold(k, "Host") {
+				req.Header.Set(k, v)
+			}
 		}
+		var reqEpoch uint64
+		if actorID != "anonymous" {
+			if pr.sm != nil {
+				reqEpoch = pr.sm.Apply(actorID, req)
+			} else if c := pr.creds[actorID]; c != nil {
+				c.Apply(req)
+			}
+		}
+		for k, v := range extraHeaders {
+			if !strings.EqualFold(k, "Host") {
+				req.Header.Set(k, v)
+			}
+		}
+		if len(body) > 0 {
+			ct := contentType
+			if ct == "" {
+				ct = "application/json"
+			}
+			req.Header.Set("Content-Type", ct)
+		}
+		if strings.TrimSpace(vec.Host) != "" {
+			req.Host = hostHeader
+		}
+
+		resp, err := pr.client.Do(req)
+		if err != nil {
+			return oracle.ProbeSnapshot{TransportError: err.Error()}
+		}
+		if pr.sm != nil && actorID != "anonymous" {
+			pr.sm.ObserveResponse(actorID, resp)
+		}
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxProbeBodyBytes))
+		resp.Body.Close()
+		if readErr != nil {
+			return oracle.ProbeSnapshot{StatusCode: resp.StatusCode, TransportError: readErr.Error()}
+		}
+
+		loc := resp.Header.Get("Location")
+		ct := resp.Header.Get("Content-Type")
+		if attempt == 0 && actorID != "anonymous" && pr.sm != nil && pr.sm.CanRefresh(actorID) &&
+			auth.IsAuthFailureResponse(resp.StatusCode, loc, ct, respBody) {
+			if _, ok, rErr := pr.sm.RefreshIfNeeded(ctx, actorID, reqEpoch); rErr != nil {
+				if pr.breaker != nil {
+					_ = pr.breaker.Trip(actorID, rErr.Error())
+				}
+				return oracle.ProbeSnapshot{StatusCode: resp.StatusCode, Location: loc, ContentType: ct, RawBody: respBody}
+			} else if ok {
+				continue
+			}
+		}
+
+		snap := oracle.ProbeSnapshot{
+			StatusCode:  resp.StatusCode,
+			Location:    loc,
+			ContentType: ct,
+			ETag:        resp.Header.Get("ETag"),
+			RawBody:     respBody,
+		}
+		if (ct == "" || trace.IsJSONContentType(ct)) && len(respBody) > 0 {
+			if leaves, flatErr := trace.FlattenJSON(respBody); flatErr == nil {
+				snap.Leaves = leaves
+				snap.ItemCount, snap.HasCollection = oracle.ComputeCardinality(respBody)
+			}
+		}
+		return snap
 	}
-	return snap
+	return oracle.ProbeSnapshot{TransportError: "auth refresh retry exhausted"}
 }
 
 func buildTargetURL(cfg *config.Config, actorID, baseOverride, vecHost, escapedPath, rawQuery string) (*url.URL, string, error) {

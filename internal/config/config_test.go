@@ -126,22 +126,6 @@ actors:
 			field: "target.openapi",
 		},
 		{
-			name: "actors.auth.csrf",
-			yaml: `
-schema_version: 1
-target:
-  base_url: http://127.0.0.1:8080
-actors:
-  a:
-    tenant: a
-    auth:
-      env: { Cookie: { var: A } }
-      csrf: { cookie: csrftoken, header: X-CSRF-Token }
-  b: { tenant: b, auth: { env: { Cookie: { var: B } } } }
-`,
-			field: "actors.a.auth.csrf",
-		},
-		{
 			name: "profiles",
 			yaml: `
 schema_version: 1
@@ -168,6 +152,51 @@ profiles:
 				t.Fatalf("expected error to mention %q, got %v", tc.field, err)
 			}
 		})
+	}
+}
+
+func TestParseConfig_V02AuthRefreshSessionAndCSRF(t *testing.T) {
+	cfg, err := ParseConfig([]byte(`
+schema_version: 1
+target:
+  base_url: http://127.0.0.1:8080
+actors:
+  a:
+    tenant: acme
+    auth:
+      env: { Cookie: { var: COOKIE_A } }
+      refresh: ["python", "refresh.py"]
+      session_mode: cookie_jar
+      csrf:
+        cookie_name: csrftoken
+        header_name: X-CSRF-Token
+        bootstrap_url: /api/csrf
+  b:
+    tenant: globex
+    auth:
+      env: { Cookie: { var: COOKIE_B } }
+`))
+	if err != nil {
+		t.Fatalf("expected valid v0.2 auth config, got %v", err)
+	}
+	a := cfg.Actors["a"]
+	if a.Auth.RefreshTimeoutSeconds != DefaultAcquireTimeoutSec || a.Auth.MaxRefreshes != DefaultMaxRefreshes || a.Auth.SessionMode != "cookie_jar" || a.Auth.CSRF == nil {
+		t.Fatalf("unexpected v0.2 auth defaults: %+v", a.Auth)
+	}
+
+	if _, err := ParseConfig([]byte(`
+schema_version: 1
+target: { base_url: http://127.0.0.1:8080 }
+actors:
+  a:
+    tenant: acme
+    auth:
+      env: { Cookie: { var: A } }
+      session_mode: stateless
+      csrf: { cookie_name: c, header_name: X-CSRF }
+  b: { tenant: globex, auth: { env: { Cookie: { var: B } } } }
+`)); !HasCode(err, ErrCodeSchemaInvalid) {
+		t.Fatalf("expected schema error for stateless+csrf, got %v", err)
 	}
 }
 

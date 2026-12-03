@@ -45,6 +45,7 @@ type Options struct {
 	InsecureTLS         bool
 	BreakerThreshold    int
 	EnvLookup           func(string) (string, bool)
+	BaseEnv             []string
 }
 
 type groupState struct {
@@ -103,6 +104,7 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 		resolved, err := auth.ResolveAll(budgetCtx, opts.Config, auth.ResolveOptions{
 			TargetBaseURL: opts.BaseURLOverride,
 			EnvLookup:     opts.EnvLookup,
+			BaseEnv:       opts.BaseEnv,
 		})
 		if err != nil {
 			return oracle.FinalizeRun(oracle.FinalizeInput{
@@ -114,12 +116,22 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 		}
 		creds = resolved
 	}
+	sm := auth.NewSessionManager(opts.Config, creds, opts.BaseURLOverride, opts.BaseEnv)
+	if err := sm.Bootstrap(budgetCtx, client, opts.BaseURLOverride); err != nil {
+		return oracle.FinalizeRun(oracle.FinalizeInput{
+			Config:         opts.Config,
+			HasTraceB:      hasTraceB,
+			PrecheckErrors: []oracle.IntegrityError{integrityFromErr("PREFLIGHT_FAILED", err)},
+			DurationMs:     time.Since(start).Milliseconds(),
+		})
+	}
 
 	inferredVerify := inferVerifyURLs(opts.TraceA, opts.TraceB)
 	if !opts.SkipPreflight {
 		_, err := auth.RunPreflight(budgetCtx, auth.PreflightOptions{
 			Config:              opts.Config,
 			Credentials:         creds,
+			SessionManager:      sm,
 			Client:              client,
 			SourceActor:         sourceActor,
 			BaseURLOverride:     opts.BaseURLOverride,
@@ -197,6 +209,14 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 		}
 		threshold = min(defaultBreakerThreshold, planned)
 	}
+	runner := &probeRunner{
+		ctx:          budgetCtx,
+		client:       client,
+		cfg:          opts.Config,
+		sm:           sm,
+		creds:        creds,
+		baseOverride: opts.BaseURLOverride,
+	}
 	breaker := auth.NewCircuitBreaker(threshold, func(vCtx context.Context, actorID string) error {
 		vp := verifyPaths[actorID]
 		if vp == "" {
@@ -206,7 +226,7 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 		if qIdx := strings.IndexByte(vp, '?'); qIdx >= 0 {
 			vpPath, vpQuery = vp[:qIdx], vp[qIdx+1:]
 		}
-		snap := executeProbe(vCtx, client, opts.Config, creds[actorID], actorID, opts.BaseURLOverride, align.ProbeVector{
+		snap := runner.probe(vCtx, actorID, align.ProbeVector{
 			Method:      http.MethodGet,
 			EscapedPath: vpPath,
 			RawQuery:    vpQuery,
@@ -217,6 +237,7 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 		}
 		return nil
 	})
+	runner.breaker = breaker
 
 	workers := opts.Workers
 	if workers <= 0 {
@@ -253,14 +274,14 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 			defer wg.Done()
 			for idx := range jobs {
 				g := aligned.Groups[idx]
-				findings[idx] = runGroup(budgetCtx, client, opts, g, sourceActor, creds, breaker, traceBVals, shortCircuit, recordCanaries)
+				findings[idx] = runGroup(budgetCtx, runner, opts, g, sourceActor, traceBVals, shortCircuit, recordCanaries)
 			}
 		}()
 	}
 	wg.Wait()
 
 	if opts.AllowMutations {
-		runMutationPhase(budgetCtx, client, opts, aligned, writeIdx, sourceActor, creds, breaker, shortCircuit, recordCanaries, findings)
+		runMutationPhase(budgetCtx, runner, opts, aligned, writeIdx, sourceActor, shortCircuit, recordCanaries, findings)
 		sort.SliceStable(deleteIdx, func(i, j int) bool {
 			di, dj := pathDepth(aligned.Groups[deleteIdx[i]].RouteTemplate), pathDepth(aligned.Groups[deleteIdx[j]].RouteTemplate)
 			if di != dj {
@@ -268,7 +289,7 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 			}
 			return aligned.Groups[deleteIdx[i]].RouteTemplate < aligned.Groups[deleteIdx[j]].RouteTemplate
 		})
-		runMutationPhase(budgetCtx, client, opts, aligned, deleteIdx, sourceActor, creds, breaker, shortCircuit, recordCanaries, findings)
+		runMutationPhase(budgetCtx, runner, opts, aligned, deleteIdx, sourceActor, shortCircuit, recordCanaries, findings)
 	}
 
 	var preErrors []oracle.IntegrityError
@@ -288,16 +309,15 @@ func Run(ctx context.Context, opts Options) oracle.RunResult {
 
 func runGroup(
 	ctx context.Context,
-	client *http.Client,
+	runner *probeRunner,
 	opts Options,
 	g align.AlignedGroup,
 	sourceActor string,
-	creds map[string]*auth.Credentials,
-	breaker *auth.CircuitBreaker,
 	traceBVals map[string]struct{},
 	shortCircuit bool,
 	recordCanaries func([]string),
 ) oracle.Finding {
+	breaker := runner.breaker
 	if ctx.Err() != nil {
 		return skippedFinding(g, sourceActor, oracle.StatusSkippedBudget, "budget-exhausted")
 	}
@@ -321,7 +341,7 @@ func runGroup(
 		RawQuery:    rep.URL.RawQuery,
 		Headers:     a1CtxHdrs,
 	}
-	a1Snap := executeProbe(ctx, client, opts.Config, creds[sourceActor], sourceActor, opts.BaseURLOverride, a1Vec)
+	a1Snap := runner.probe(ctx, sourceActor, a1Vec)
 	_ = breaker.RecordOutcome(ctx, sourceActor, a1Snap.StatusCode, a1Snap.Location, a1Snap.ContentType, a1Snap.RawBody)
 
 	if ctx.Err() != nil && a1Snap.TransportError != "" {
@@ -375,7 +395,7 @@ func runGroup(
 			continue
 		}
 
-		pSnap := executeProbe(ctx, client, opts.Config, creds[vec.ProbeActor], vec.ProbeActor, opts.BaseURLOverride, vec)
+		pSnap := runner.probe(ctx, vec.ProbeActor, vec)
 		if vec.ProbeActor != "anonymous" {
 			_ = breaker.RecordOutcome(ctx, vec.ProbeActor, pSnap.StatusCode, pSnap.Location, pSnap.ContentType, pSnap.RawBody)
 		}
@@ -398,7 +418,7 @@ func runGroup(
 		finding := oracle.EvaluateProbe(evalIn)
 
 		if finding.NeedsEscalation {
-			evalIn.A2, evalIn.BOwn, evalIn.Neg = fetchLazyEscalation(ctx, client, opts, g, sourceActor, vec, a1Vec, creds, breaker, state)
+			evalIn.A2, evalIn.BOwn, evalIn.Neg = fetchLazyEscalation(ctx, runner, opts, g, sourceActor, vec, a1Vec, state)
 			finding = oracle.EvaluateProbe(evalIn)
 		}
 
@@ -416,16 +436,15 @@ func runGroup(
 
 func fetchLazyEscalation(
 	ctx context.Context,
-	client *http.Client,
+	runner *probeRunner,
 	opts Options,
 	g align.AlignedGroup,
 	sourceActor string,
 	vec align.ProbeVector,
 	a1Vec align.ProbeVector,
-	creds map[string]*auth.Credentials,
-	breaker *auth.CircuitBreaker,
 	state *groupState,
 ) (*oracle.ProbeSnapshot, *oracle.ProbeSnapshot, *oracle.ProbeSnapshot) {
+	breaker := runner.breaker
 	state.mu.Lock()
 	hasA2, a2 := state.hasA2, state.a2
 	bOwnActor := vec.ProbeActor
@@ -437,7 +456,7 @@ func fetchLazyEscalation(
 	state.mu.Unlock()
 
 	if !hasA2 && ctx.Err() == nil && breaker.Err() == nil {
-		snap := executeProbe(ctx, client, opts.Config, creds[sourceActor], sourceActor, opts.BaseURLOverride, a1Vec)
+		snap := runner.probe(ctx, sourceActor, a1Vec)
 		_ = breaker.RecordOutcome(ctx, sourceActor, snap.StatusCode, snap.Location, snap.ContentType, snap.RawBody)
 		a2 = &snap
 		state.mu.Lock()
@@ -450,7 +469,7 @@ func fetchLazyEscalation(
 		if bHost == "" {
 			bHost = g.MatchedB.URL.Host
 		}
-		snap := executeProbe(ctx, client, opts.Config, creds[bOwnActor], bOwnActor, opts.BaseURLOverride, align.ProbeVector{
+		snap := runner.probe(ctx, bOwnActor, align.ProbeVector{
 			Method:      g.MatchedB.Method,
 			Host:        bHost,
 			EscapedPath: g.MatchedB.URL.EscapedPath,
@@ -472,7 +491,7 @@ func fetchLazyEscalation(
 			}
 			negVec := vec
 			negVec.EscapedPath = negPath
-			snap := executeProbe(ctx, client, opts.Config, creds[negActor], negActor, opts.BaseURLOverride, negVec)
+			snap := runner.probe(ctx, negActor, negVec)
 			neg = &snap
 			state.mu.Lock()
 			state.neg[vec.ProbeActor] = neg

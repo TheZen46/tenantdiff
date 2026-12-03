@@ -87,6 +87,17 @@ func (cb *CircuitBreaker) RecordOutcome(ctx context.Context, actorID string, sta
 	return err
 }
 
+// Trip immediately moves the breaker into AUTH_BROKEN for actorID.
+func (cb *CircuitBreaker) Trip(actorID, reason string) error {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	if !cb.tripped {
+		cb.tripped, cb.tripActor, cb.tripReason = true, actorID, reason
+		cb.tripErr = &AuthError{ErrCodeAuthBroken, actorID, reason}
+	}
+	return cb.tripErr
+}
+
 // Tripped reports whether the breaker has tripped and which actor caused the abort.
 func (cb *CircuitBreaker) Tripped() (actorID, reason string, ok bool) {
 	cb.mu.Lock()
@@ -99,6 +110,12 @@ func (cb *CircuitBreaker) Err() error {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
 	return cb.tripErr
+}
+
+// IsAuthFailureResponse reports whether an HTTP response indicates expired or missing authentication.
+func IsAuthFailureResponse(status int, location, contentType string, bodySnippet []byte) bool {
+	fail, _ := classifyAuthFailure(status, location, contentType, bodySnippet)
+	return fail
 }
 
 func classifyAuthFailure(status int, location, contentType string, bodySnippet []byte) (bool, string) {

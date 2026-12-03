@@ -125,23 +125,8 @@ func detectV02Fields(root *yaml.Node) ValidationErrors {
 				errs = append(errs, ValidationError{
 					Code:    ErrCodeV02FieldRejected,
 					Field:   "target.openapi",
-					Message: "OpenAPI ingestion is deferred to v0.2+ (use route_hint in trace.jsonl in v0.1)",
+					Message: "OpenAPI ingestion is deferred beyond v0.2 (use route_hint in trace.jsonl)",
 				})
-			}
-		case "actors":
-			if val.Kind == yaml.MappingNode {
-				for j := 0; j+1 < len(val.Content); j += 2 {
-					actorID := val.Content[j].Value
-					actorNode := val.Content[j+1]
-					authNode := mappingValue(actorNode, "auth")
-					if authNode != nil && authNode.Kind == yaml.MappingNode && mappingHasKey(authNode, "csrf") {
-						errs = append(errs, ValidationError{
-							Code:    ErrCodeV02FieldRejected,
-							Field:   fmt.Sprintf("actors.%s.auth.csrf", actorID),
-							Message: "actors.<id>.auth.csrf is excluded in v0.1 (pass static CSRF headers inside auth.env or acquire.headers)",
-						})
-					}
-				}
 			}
 		}
 	}
@@ -178,6 +163,18 @@ func (c *Config) applyDefaults() {
 		}
 		if len(actor.Auth.Acquire) > 0 && actor.Auth.AcquireTimeoutSeconds == 0 {
 			actor.Auth.AcquireTimeoutSeconds = DefaultAcquireTimeoutSec
+		}
+		if len(actor.Auth.Refresh) > 0 {
+			if actor.Auth.RefreshTimeoutSeconds == 0 {
+				actor.Auth.RefreshTimeoutSeconds = DefaultAcquireTimeoutSec
+			}
+			if actor.Auth.MaxRefreshes == 0 {
+				actor.Auth.MaxRefreshes = DefaultMaxRefreshes
+			}
+		}
+		actor.Auth.SessionMode = strings.ToLower(strings.TrimSpace(actor.Auth.SessionMode))
+		if actor.Auth.SessionMode == "" && actor.Auth.CSRF != nil {
+			actor.Auth.SessionMode = "cookie_jar"
 		}
 		c.Actors[id] = actor
 	}
@@ -357,6 +354,73 @@ func (c *Config) validateActors() ValidationErrors {
 				Field:   fmt.Sprintf("actors.%s.auth.acquire_timeout_seconds", id),
 				Message: "can only be set when auth.acquire is configured",
 			})
+		}
+
+		if len(actor.Auth.Refresh) > 0 {
+			for idx, arg := range actor.Auth.Refresh {
+				if strings.TrimSpace(arg) == "" {
+					errs = append(errs, ValidationError{
+						Code:    ErrCodeSchemaInvalid,
+						Field:   fmt.Sprintf("actors.%s.auth.refresh[%d]", id, idx),
+						Message: "refresh argv element cannot be empty",
+					})
+				}
+			}
+			if actor.Auth.RefreshTimeoutSeconds < 1 || actor.Auth.RefreshTimeoutSeconds > MaxAcquireTimeoutSec {
+				errs = append(errs, ValidationError{
+					Code:    ErrCodeSchemaInvalid,
+					Field:   fmt.Sprintf("actors.%s.auth.refresh_timeout_seconds", id),
+					Message: fmt.Sprintf("must be between 1 and %d", MaxAcquireTimeoutSec),
+				})
+			}
+			if actor.Auth.MaxRefreshes < 1 || actor.Auth.MaxRefreshes > MaxAllowedRefreshes {
+				errs = append(errs, ValidationError{
+					Code:    ErrCodeSchemaInvalid,
+					Field:   fmt.Sprintf("actors.%s.auth.max_refreshes", id),
+					Message: fmt.Sprintf("must be between 1 and %d", MaxAllowedRefreshes),
+				})
+			}
+		} else if actor.Auth.RefreshTimeoutSeconds != 0 || actor.Auth.MaxRefreshes != 0 {
+			errs = append(errs, ValidationError{
+				Code:    ErrCodeSchemaInvalid,
+				Field:   fmt.Sprintf("actors.%s.auth.refresh", id),
+				Message: "refresh_timeout_seconds and max_refreshes require auth.refresh",
+			})
+		}
+
+		switch actor.Auth.SessionMode {
+		case "", "stateless", "cookie_jar":
+		default:
+			errs = append(errs, ValidationError{
+				Code:    ErrCodeSchemaInvalid,
+				Field:   fmt.Sprintf("actors.%s.auth.session_mode", id),
+				Message: "must be 'stateless' or 'cookie_jar'",
+			})
+		}
+		if actor.Auth.CSRF != nil {
+			if actor.Auth.SessionMode == "stateless" {
+				errs = append(errs, ValidationError{
+					Code:    ErrCodeSchemaInvalid,
+					Field:   fmt.Sprintf("actors.%s.auth.csrf", id),
+					Message: "csrf requires session_mode 'cookie_jar'",
+				})
+			}
+			if strings.TrimSpace(actor.Auth.CSRF.CookieName) == "" || strings.TrimSpace(actor.Auth.CSRF.HeaderName) == "" {
+				errs = append(errs, ValidationError{
+					Code:    ErrCodeSchemaInvalid,
+					Field:   fmt.Sprintf("actors.%s.auth.csrf", id),
+					Message: "cookie_name and header_name are required",
+				})
+			}
+			if bp := strings.TrimSpace(actor.Auth.CSRF.BootstrapURL); bp != "" {
+				if err := validateVerifyURL(bp); err != nil {
+					errs = append(errs, ValidationError{
+						Code:    ErrCodeSchemaInvalid,
+						Field:   fmt.Sprintf("actors.%s.auth.csrf.bootstrap_url", id),
+						Message: err.Error(),
+					})
+				}
+			}
 		}
 
 		if actor.VerifyURL != "" {
